@@ -63,9 +63,17 @@ jobs:
           target: google_apis
           arch: x86_64
           disable-animations: true
-          script: gradle --no-daemon :app:connectedDebugAndroidTest
+          script: |
+            gradle --no-daemon :app:connectedDebugAndroidTest
+            mkdir -p qa-evidence
+            for image in $(adb shell run-as com.qalam.privatejournal ls files/qalam-evidence | tr -d '\r'); do adb exec-out run-as com.qalam.privatejournal cat "files/qalam-evidence/$image" > "qa-evidence/$image"; done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: instrumentation-results
           path: app/build/reports/androidTests/
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: synthetic-visual-evidence
+          path: qa-evidence/

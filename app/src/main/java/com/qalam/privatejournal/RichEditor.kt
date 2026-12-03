@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.res.ResourcesCompat
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -141,7 +142,7 @@ fun RichEditor(entry: Entry, ink: Color, muted: Color, accent: Color, focus: Boo
                 inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
                 imeOptions=EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
                 textDirection=View.TEXT_DIRECTION_FIRST_STRONG
-                typeface=Typeface.create("serif",Typeface.NORMAL);textSize=19f;setLineSpacing(0f,1.38f)
+                typeface=ResourcesCompat.getFont(context,R.font.literata);textSize=19f;setLineSpacing(0f,1.38f)
                 hint="Let the words come…";setTextColor(ink.toArgb());setHintTextColor(muted.toArgb())
                 setText(DocumentFormat.restore(previous))
                 addTextChangedListener(object:TextWatcher{

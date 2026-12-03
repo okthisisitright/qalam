@@ -1,0 +1,19 @@
+# Qalam design system — working specification
+
+Qalam is a personal folio opened into a painted landscape. The dominant motif is ink against pale natural paper, not a dashboard of widgets. The supplied Reflect editorial screenshot and atmospheric pastel mobile references inform the asymmetric hero, typography, generous spacing, and locally painted environments. The decoy deliberately uses ordinary platform styling; the private interface does not inherit its visual language.
+
+| Semantic role | Evergreen | Reverie |
+|---|---|---|
+| Paper | `#F5F6EC` | `#F7F0F6` |
+| Ink | `#253C32` | `#473C52` |
+| Secondary ink | `#52685A` | `#6E5D76` |
+| Action accent | `#38634D` | `#775D83` |
+| Atmosphere | Blue-green sky, green meadow | Lavender dusk, peach shoreline |
+
+Typography: Literata (static regular optical-size 20 instance of the original variable font) for literary headlines and the native document editor; Manrope for controls, dates, labels and system copy. Fonts are bundled locally and the SIL Open Font License 1.1 files are included both in `docs/licenses/` and inside the APK. Arabic and Urdu rely on Android's local script fallback when glyphs are absent in the Latin fonts. Run a device-specific typography/RTL and large-text audit before release.
+
+The private home opens with a full-bleed original art panel, calligraphy, date, and one writing action; recent thoughts are a low-chrome chronological list on opaque paper. Use larger title typography only to communicate hierarchy. Use the environment palette consistently across surfaces, labels and accents, with no uncontrolled visual variants.
+
+Touch targets should be at least 48dp, padding in deliberate multiples of 4dp where practical, and transitions are defined in `MOTION_SYSTEM.md`. The writing plane prioritizes stable selection, IME response, text contrast and no ambient rendering. System font scaling and reduced motion remain release gates.
+
+Status: implemented working direction, not approved final visual QA. Synthetic emulator captures and refinement must verify the actual layouts before production readiness.

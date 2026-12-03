@@ -20,4 +20,4 @@ All five supplied images were visually inspected as a contact sheet. The reposit
 
 The original `assets/logo/logo_and_iconvector_transparent.png` is untouched (1787 × 880 RGBA). The two separated, trimmed RGBA raster elements are `app/src/main/res/drawable-nodpi/qalam_emblem.png` (834 × 831) and `qalam_calligraphy.png` (648 × 673). Neither is asserted to be a vector. The calligraphy is used privately after the entrance gesture; the public decoy does not expose it. Crops preserve original artwork and alpha.
 
-The first implementation uses original programmatic layered landscapes; these are initial visual scaffolding, not evidence of a final polished design.
+The first implementation's procedural scaffold has been superseded by original art-directed raster landscapes: `evergreen_art.webp` is an open spring meadow and mountain atmosphere, while `reverie_art.webp` is a pastel shoreline and sunset. Both were generated for this product, visually inspected independently, and compressed locally to 941 × 1672 WebP resources. Qalam animates restrained image pan and light rather than applying a generic gradient behind cards.

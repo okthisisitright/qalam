@@ -13,7 +13,7 @@ import kotlinx.coroutines.sync.withLock
 import java.time.LocalDate
 import java.util.UUID
 
-enum class Route { DEMO, AUTH, SANCTUARY, EDITOR, MEMORIES, CALENDAR, SETTINGS }
+enum class Route { DEMO, AUTH, SANCTUARY, EDITOR, MEMORIES, CALENDAR, DAY, SETTINGS, ENVIRONMENT, SILENCE }
 enum class Environment { EVERGREEN, REVERIE }
 data class JournalState(
     val route: Route = Route.DEMO,
@@ -27,7 +27,9 @@ data class JournalState(
     val saving: Boolean = false,
     val motion: Boolean = true,
     val restoring: Boolean = false,
-    val notice: String? = null
+    val notice: String? = null,
+    val calendarDay: LocalDate = LocalDate.now(),
+    val preview: Environment = Environment.EVERGREEN
 )
 
 class JournalModel(application: Application) : AndroidViewModel(application) {
@@ -129,12 +131,15 @@ class JournalModel(application: Application) : AndroidViewModel(application) {
 
     fun navigate(route: Route) {
         if (database == null || route == Route.AUTH || route == Route.DEMO) return
-        _state.value = _state.value.copy(route = route, selected = null, error = null)
+        // Retain the editor's source while the reverse shared-bounds transition finishes.
+        // The centralized lock still drops all private state immediately.
+        _state.value = _state.value.copy(route = route, error = null)
     }
 
     fun open(entry: Entry) {
         if (database == null) return
-        _state.value = _state.value.copy(origin = _state.value.route, route = Route.EDITOR, selected = entry, error = null)
+        val origin=if(_state.value.route==Route.EDITOR)_state.value.origin else _state.value.route
+        _state.value = _state.value.copy(origin = origin, route = Route.EDITOR, selected = entry, error = null)
     }
 
     fun create(date: LocalDate = LocalDate.now()) {
@@ -146,7 +151,7 @@ class JournalModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun change(entry: Entry) {
-        if (database == null || _state.value.selected?.id != entry.id) return
+        if (database == null || _state.value.route != Route.EDITOR || _state.value.selected?.id != entry.id) return
         val updated = entry.copy(modifiedAt = System.currentTimeMillis())
         _state.value = _state.value.copy(selected = updated)
         write(updated)
@@ -176,6 +181,13 @@ class JournalModel(application: Application) : AndroidViewModel(application) {
 
     fun restore(entry: Entry) = write(entry.copy(deletedAt = null))
 
+    fun duplicate(entry: Entry) {
+        if(database == null) return
+        val now=System.currentTimeMillis()
+        val copy=entry.copy(id=UUID.randomUUID().toString(),createdAt=now,modifiedAt=now,deletedAt=null,archived=false)
+        write(copy);open(copy)
+    }
+
     fun purge(entry: Entry) {
         val db = database ?: return
         val epoch = session
@@ -187,7 +199,9 @@ class JournalModel(application: Application) : AndroidViewModel(application) {
 
     fun back() = when (_state.value.route) {
         Route.EDITOR -> navigate(_state.value.origin)
-        Route.MEMORIES, Route.CALENDAR, Route.SETTINGS -> navigate(Route.SANCTUARY)
+        Route.DAY -> navigate(Route.CALENDAR)
+        Route.ENVIRONMENT -> navigate(Route.SETTINGS)
+        Route.MEMORIES, Route.CALENDAR, Route.SETTINGS, Route.SILENCE -> navigate(Route.SANCTUARY)
         else -> lock()
     }
 
@@ -195,6 +209,14 @@ class JournalModel(application: Application) : AndroidViewModel(application) {
         if (database == null) return
         prefs.edit().putString("environment", value.name).apply()
         _state.value = _state.value.copy(environment = value)
+    }
+
+    fun openDay(date: LocalDate) {
+        if (database != null) _state.value = _state.value.copy(route = Route.DAY, calendarDay = date)
+    }
+
+    fun previewEnvironment(value: Environment) {
+        if (database != null) _state.value = _state.value.copy(route = Route.ENVIRONMENT, preview = value)
     }
 
     fun setMotion(value: Boolean) {
