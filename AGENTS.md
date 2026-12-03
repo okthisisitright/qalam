@@ -1,6 +1,6 @@
 # Qalam implementation instructions
 
-Read `docs/PRODUCT_SPEC.md`, `docs/EXECUTION_CHECKLIST.md`, `docs/ACCEPTANCE_MATRIX.md`, `docs/REFERENCE_ANALYSIS.md`, `docs/MOTION_SYSTEM.md`, and `docs/SECURITY_MODEL.md` before changing the application.
+Read `docs/PRODUCT_SPEC.md`, `docs/EXECUTION_CHECKLIST.md`, `docs/ACCEPTANCE_MATRIX.md`, `docs/REFERENCE_ANALYSIS.md`, `docs/DESIGN_SYSTEM.md`, `docs/MOTION_SYSTEM.md`, `docs/ARCHITECTURE.md`, `docs/SECURITY_MODEL.md` and `docs/RELEASE_READINESS.md` before changing the application.
 
 This is one unified production mission. Do not treat the development checkpoint as a finished product. Continue from evidence, verify each acceptance condition, and keep the execution records current. Do not store real journal data, signing credentials, or secrets in this repository.
 
