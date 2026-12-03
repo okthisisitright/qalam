@@ -4,6 +4,8 @@ import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
 import androidx.compose.animation.*
@@ -45,12 +47,18 @@ class MainActivity : ComponentActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         setContent {
             val state by model.state.collectAsStateWithLifecycle()
+            val exportPicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream"), model::writeExport)
+            val importPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument(), model::selectBackup)
+            val importBackup = { importPicker.launch(arrayOf("*/*")) }
+            val exportBackup = { password: CharArray -> model.prepareExport(password) {
+                exportPicker.launch("Qalam_Backup_${LocalDate.now()}.qalam")
+            } }
             MaterialTheme {
                 BackHandler(state.route != Route.DEMO) { model.back() }
                 when (state.route) {
                     Route.DEMO -> Demo(model::activate)
-                    Route.AUTH -> Authentication(state, model::authenticate, model::lock)
-                    else -> SanctuaryApp(state, model)
+                    Route.AUTH -> Authentication(state, model::authenticate, model::lock, importBackup)
+                    else -> SanctuaryApp(state, model, exportBackup, importBackup)
                 }
             }
         }
@@ -84,10 +92,12 @@ private fun palette(theme: Environment) = when (theme) {
     }
 }
 
-@Composable private fun Authentication(state: JournalState, authenticate: (CharArray) -> Unit, back: () -> Unit) {
+@Composable private fun Authentication(state: JournalState, authenticate: (CharArray, CharArray?, Boolean) -> Unit, back: () -> Unit, importBackup: () -> Unit) {
     var password by remember { mutableStateOf("") }
     var confirmation by remember { mutableStateOf("") }
     var show by remember { mutableStateOf(false) }
+    var backupPassword by remember { mutableStateOf("") }
+    var replace by remember { mutableStateOf(false) }
     val p = palette(Environment.EVERGREEN)
     Box(Modifier.fillMaxSize().background(p.paper)) {
         Column(Modifier.safeDrawingPadding().imePadding().verticalScroll(rememberScrollState()).padding(30.dp),
@@ -96,8 +106,8 @@ private fun palette(theme: Environment) = when (theme) {
             Spacer(Modifier.height(32.dp))
             Image(painterResource(R.drawable.qalam_calligraphy), "Qalam", Modifier.size(110.dp).align(Alignment.CenterHorizontally))
             Spacer(Modifier.height(28.dp))
-            Heading(if (state.initialized) "Your sanctuary awaits." else "Make a place of your own.", p)
-            Text(if (state.initialized) "Enter your password to continue." else "Choose a password of at least 12 characters. Without it, your writing cannot be recovered.",
+            Heading(if (state.restoring) "Restore your sanctuary." else if (state.initialized) "Your sanctuary awaits." else "Make a place of your own.", p)
+            Text(if (state.restoring) "Enter the backup passphrase and your ${if (state.initialized) "current" else "new"} sanctuary password." else if (state.initialized) "Enter your password to continue." else "Choose a password of at least 12 characters. Without it, your writing cannot be recovered.",
                 color = p.muted, lineHeight = 23.sp, fontSize = 15.sp)
             Spacer(Modifier.height(28.dp))
             OutlinedTextField(password, { password = it }, Modifier.fillMaxWidth(), label = { Text("Password") },
@@ -107,11 +117,23 @@ private fun palette(theme: Environment) = when (theme) {
                 label = { Text("Confirm password") }, singleLine = true,
                 visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), enabled = !state.busy)
             TextButton(onClick = { show = !show }) { Text(if (show) "Hide password" else "Show password", color = p.accent) }
-            state.error?.let { Text(it, color = Color(0xFF9A3F48), fontSize = 14.sp) }
-            Action(if (state.busy) "Opening…" else if (state.initialized) "Enter" else "Create sanctuary", p,
-                enabled = !state.busy && password.isNotEmpty() && (state.initialized || (password.length >= 12 && password == confirmation))) {
-                authenticate(password.toCharArray()); password = ""; confirmation = ""
+            if (state.restoring) {
+                OutlinedTextField(backupPassword, { backupPassword = it }, Modifier.fillMaxWidth(),
+                    label = { Text("Backup passphrase") }, singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), enabled = !state.busy)
+                if (state.initialized) Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(replace, { replace = it }, enabled = !state.busy)
+                    Text("I have saved a separate backup and understand this replaces my current entries.", color = p.ink, fontSize = 14.sp)
+                }
             }
+            state.error?.let { Text(it, color = Color(0xFF9A3F48), fontSize = 14.sp) }
+            Action(if (state.busy) "Opening…" else if (state.restoring) "Restore backup" else if (state.initialized) "Enter" else "Create sanctuary", p,
+                enabled = !state.busy && password.isNotEmpty() && (state.initialized || (password.length >= 12 && password == confirmation)) &&
+                    (!state.restoring || (backupPassword.isNotEmpty() && (!state.initialized || replace)))) {
+                authenticate(password.toCharArray(), if (state.restoring) backupPassword.toCharArray() else null, replace)
+                password = ""; confirmation = ""; backupPassword = ""
+            }
+            if (!state.initialized && !state.restoring) TextButton(onClick = importBackup, enabled = !state.busy) { Text("Restore existing sanctuary", color = p.accent) }
         }
     }
 }
@@ -163,7 +185,7 @@ private fun palette(theme: Environment) = when (theme) {
 }
 
 @OptIn(ExperimentalSharedTransitionApi::class)
-@Composable private fun SanctuaryApp(state: JournalState, model: JournalModel) {
+@Composable private fun SanctuaryApp(state: JournalState, model: JournalModel, exportBackup: (CharArray) -> Unit, importBackup: () -> Unit) {
     val p = palette(state.environment)
     val motion = state.motion
     val privateEntries = state.entries.filter { it.deletedAt == null && !it.archived }
@@ -209,7 +231,7 @@ private fun palette(theme: Environment) = when (theme) {
                         EntryRow(entry,p,Modifier.then(if(motion) Modifier.sharedBounds(rememberSharedContentState("entry-${entry.id}"),visible) else Modifier)) { model.open(entry) }
                     }
                     Route.CALENDAR -> CalendarScreen(state,p,model)
-                    Route.SETTINGS -> Settings(state,p,model)
+                    Route.SETTINGS -> Settings(state,p,model,exportBackup,importBackup)
                     else -> Box(Modifier.fillMaxSize())
                 }
             }
@@ -241,8 +263,9 @@ private fun palette(theme: Environment) = when (theme) {
         }
         OutlinedTextField(entry.title,{ model.change(entry.copy(title=it)) }, Modifier.fillMaxWidth(),
             textStyle=TextStyle(fontFamily=FontFamily.Serif,fontSize=30.sp,color=p.ink),placeholder={Text("Untitled",color=p.muted)}, singleLine=true)
-        OutlinedTextField(entry.body,{ model.change(entry.copy(body=it)) }, Modifier.weight(1f).fillMaxWidth().padding(top=12.dp),
-            placeholder={Text("Let the words come…",color=p.muted)},textStyle=TextStyle(fontSize=18.sp,lineHeight=29.sp,fontFamily=FontFamily.Serif,color=p.ink))
+        RichEditor(entry,p.ink,p.muted,p.accent,focus,Modifier.weight(1f).padding(top=12.dp)) { body, document ->
+            model.change(entry.copy(body=body,document=document))
+        }
         if(!focus) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement=Arrangement.SpaceBetween, verticalAlignment=Alignment.CenterVertically) {
                 Text("${entry.body.trim().split(Regex("\\s+")).count{it.isNotBlank()}} words",color=p.muted,fontSize=12.sp)
@@ -312,7 +335,10 @@ private fun palette(theme: Environment) = when (theme) {
     }
 }
 
-@Composable private fun Settings(state:JournalState,p:Palette,model:JournalModel) {
+@Composable private fun Settings(state:JournalState,p:Palette,model:JournalModel,exportBackup:(CharArray)->Unit,importBackup:()->Unit) {
+    var exportDialog by remember { mutableStateOf(false) }
+    var passphrase by remember { mutableStateOf("") }
+    var confirmation by remember { mutableStateOf("") }
     Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(horizontal=25.dp)){
         TextButton(model::back){Text("‹ Sanctuary",color=p.accent)};Heading("Your space",p)
         Spacer(Modifier.height(24.dp));Text("Living environment",fontSize=20.sp,fontFamily=FontFamily.Serif,color=p.ink)
@@ -324,9 +350,23 @@ private fun palette(theme: Environment) = when (theme) {
             }
         }
         Row(Modifier.fillMaxWidth().padding(vertical=20.dp),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){Text("Atmospheric movement",color=p.ink);Switch(state.motion,model::setMotion)}
+        HorizontalDivider(color=p.muted.copy(alpha=.2f)); Spacer(Modifier.height(24.dp))
+        Text("Portable sanctuary",fontFamily=FontFamily.Serif,fontSize=22.sp,color=p.ink)
+        Text("Safely transfer your existing text entries and appearance preferences using a separate backup passphrase.",color=p.muted,fontSize=14.sp,lineHeight=21.sp,modifier=Modifier.padding(vertical=8.dp))
+        state.notice?.let { Text(it,color=p.accent,fontSize=14.sp) }
+        state.error?.let { Text(it,color=Color(0xFF9A3F48),fontSize=14.sp) }
+        Action(if (state.busy) "Preparing…" else "Export encrypted backup",p,enabled=!state.busy,motion=state.motion){exportDialog=true}
+        TextButton(onClick=importBackup,enabled=!state.busy){Text("Restore backup…",color=p.accent)}
         HorizontalDivider(color=p.muted.copy(alpha=.2f));Spacer(Modifier.height(24.dp))
         Text("Development build",color=p.muted,fontSize=12.sp)
         Text("Do not use for irreplaceable writing until portable backup and security verification are complete.",color=p.muted,lineHeight=21.sp)
         Spacer(Modifier.height(20.dp));Action("Lock sanctuary",p,motion=state.motion,onClick=model::lock)
     }
+    if(exportDialog) AlertDialog(onDismissRequest={exportDialog=false;passphrase="";confirmation=""},title={Text("Protect your backup")},
+        text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
+            Text("Use at least 12 characters. This passphrase is independent of your device password.")
+            OutlinedTextField(passphrase,{passphrase=it},label={Text("Backup passphrase")},singleLine=true,visualTransformation=PasswordVisualTransformation())
+            OutlinedTextField(confirmation,{confirmation=it},label={Text("Confirm passphrase")},singleLine=true,visualTransformation=PasswordVisualTransformation())
+        }},confirmButton={TextButton(onClick={exportDialog=false;exportBackup(passphrase.toCharArray());passphrase="";confirmation=""},enabled=passphrase.length>=12&&passphrase==confirmation){Text("Choose file")}},
+        dismissButton={TextButton({exportDialog=false;passphrase="";confirmation=""}){Text("Cancel")}})
 }

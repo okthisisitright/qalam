@@ -1,6 +1,7 @@
 package com.qalam.privatejournal
 
 import android.app.Application
+import android.net.Uri
 import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -24,7 +25,9 @@ data class JournalState(
     val origin: Route = Route.SANCTUARY,
     val environment: Environment = Environment.EVERGREEN,
     val saving: Boolean = false,
-    val motion: Boolean = true
+    val motion: Boolean = true,
+    val restoring: Boolean = false,
+    val notice: String? = null
 )
 
 class JournalModel(application: Application) : AndroidViewModel(application) {
@@ -40,26 +43,42 @@ class JournalModel(application: Application) : AndroidViewModel(application) {
     private var retryAfter = 0L
     private var failures = 0
     private var pending = 0
+    private var pendingExport: ByteArray? = null
+    private var pendingRestore: ByteArray? = null
+    private var backupNotice: String? = null
 
     fun activate() {
         if (_state.value.route == Route.DEMO && entrance.tap())
             _state.value = JournalState(route = Route.AUTH, initialized = vault.initialized)
     }
 
-    fun authenticate(password: CharArray) {
+    fun authenticate(password: CharArray, backupPassword: CharArray? = null, confirmedReplacement: Boolean = false) {
         val current = _state.value
-        if (current.route != Route.AUTH || current.busy) { password.fill('\u0000'); return }
+        if (current.route != Route.AUTH || current.busy) { password.fill('\u0000'); backupPassword?.fill('\u0000'); return }
         if (SystemClock.elapsedRealtime() < retryAfter) {
             password.fill('\u0000')
+            backupPassword?.fill('\u0000')
             _state.value = current.copy(error = "Please wait before trying again.")
             return
         }
         _state.value = current.copy(busy = true, error = null)
         val epoch = session
+        val backup = pendingRestore
         viewModelScope.launch {
             try {
+                val snapshot = if (current.restoring) {
+                    require(!current.initialized || confirmedReplacement)
+                    withContext(Dispatchers.IO) { BackupCodec.decrypt(requireNotNull(backup), requireNotNull(backupPassword)) }
+                } else null
+                if (epoch != session || _state.value.route != Route.AUTH) return@launch
                 val opened = access.withLock {
-                    withContext(Dispatchers.IO) { if (vault.initialized) vault.unlock(password) else vault.create(password) }
+                    withContext(Dispatchers.IO) {
+                        val db = if (vault.initialized) vault.unlock(password) else vault.create(password)
+                        try {
+                            if (snapshot != null) db.entries().replace(snapshot.entries)
+                            db
+                        } catch (error: Throwable) { db.close(); throw error }
+                    }
                 }
                 if (epoch != session || _state.value.route != Route.AUTH) {
                     withContext(Dispatchers.IO) { opened.close() }
@@ -68,10 +87,16 @@ class JournalModel(application: Application) : AndroidViewModel(application) {
                 database = opened
                 failures = 0
                 retryAfter = 0
+                if (snapshot != null) {
+                    prefs.edit().putString("environment", snapshot.environment.name).putBoolean("motion", snapshot.motion).apply()
+                    backupNotice = "Backup restored."
+                }
+                pendingRestore?.fill(0)
+                pendingRestore = null
                 val theme = runCatching { Environment.valueOf(prefs.getString("environment", "EVERGREEN")!!) }
                     .getOrDefault(Environment.EVERGREEN)
                 _state.value = JournalState(route = Route.SANCTUARY, initialized = true,
-                    environment = theme, motion = prefs.getBoolean("motion", true))
+                    environment = theme, motion = prefs.getBoolean("motion", true), notice = backupNotice)
                 observer = viewModelScope.launch {
                     opened.entries().observe().collect { rows ->
                         if (session == epoch && database === opened) _state.value = _state.value.copy(entries = rows)
@@ -82,14 +107,16 @@ class JournalModel(application: Application) : AndroidViewModel(application) {
                 failures += 1
                 retryAfter = SystemClock.elapsedRealtime() + (1_000L shl failures.coerceAtMost(6))
                 _state.value = _state.value.copy(busy = false, initialized = vault.initialized,
-                    error = "Unable to open the sanctuary. Check your password and try again.")
-            } finally { password.fill('\u0000') }
+                    error = if (current.restoring) "Unable to restore. Check both passphrases and the backup file." else "Unable to open the sanctuary. Check your password and try again.")
+            } finally { password.fill('\u0000'); backupPassword?.fill('\u0000') }
         }
     }
 
     fun lock() {
         session++
         entrance.reset()
+        pendingRestore?.fill(0)
+        pendingRestore = null
         observer?.cancel()
         observer = null
         val closing = database
@@ -174,5 +201,63 @@ class JournalModel(application: Application) : AndroidViewModel(application) {
         if (database == null) return
         prefs.edit().putBoolean("motion", value).apply()
         _state.value = _state.value.copy(motion = value)
+    }
+
+    fun prepareExport(passphrase: CharArray, ready: () -> Unit) {
+        val db = database ?: run { passphrase.fill('\u0000'); return }
+        val epoch = session
+        val appearance = _state.value
+        if (appearance.busy) { passphrase.fill('\u0000'); return }
+        _state.value = appearance.copy(busy = true, error = null)
+        viewModelScope.launch {
+            try {
+                val snapshot = access.withLock { BackupSnapshot(db.entries().snapshot(), appearance.environment, appearance.motion) }
+                val encrypted = withContext(Dispatchers.IO) { BackupCodec.encrypt(snapshot, passphrase) }
+                if (epoch != session || database !== db) { encrypted.fill(0); return@launch }
+                pendingExport?.fill(0)
+                pendingExport = encrypted
+                _state.value = _state.value.copy(busy = false)
+                ready()
+            } catch (_: Exception) {
+                if (epoch == session) _state.value = _state.value.copy(busy = false, error = "Could not create backup. Check its size and available storage.")
+            } finally { passphrase.fill('\u0000') }
+        }
+    }
+
+    fun writeExport(uri: Uri?) {
+        val file = pendingExport ?: return
+        pendingExport = null
+        if (uri == null) { file.fill(0); return }
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val resolver = getApplication<Application>().contentResolver
+                    requireNotNull(resolver.openOutputStream(uri, "wt")).use { it.write(file) }
+                    val stored = requireNotNull(resolver.openInputStream(uri)).use(BackupCodec::readBounded)
+                    check(stored.contentEquals(file)); stored.fill(0)
+                }
+                backupNotice = "Backup exported and verified."
+            } catch (_: Exception) { backupNotice = "Backup export could not be verified. Do not rely on the file." }
+            finally { file.fill(0) }
+            if (database != null) _state.value = _state.value.copy(notice = backupNotice)
+        }
+    }
+
+    fun selectBackup(uri: Uri?) {
+        if (uri == null) return
+        if (database != null) lock()
+        val epoch = session
+        viewModelScope.launch {
+            try {
+                val file = withContext(Dispatchers.IO) {
+                    requireNotNull(getApplication<Application>().contentResolver.openInputStream(uri)).use(BackupCodec::readBounded)
+                }
+                if (epoch != session) { file.fill(0); return@launch }
+                pendingRestore = file
+                _state.value = JournalState(route = Route.AUTH, initialized = vault.initialized, restoring = true)
+            } catch (_: Exception) {
+                if (epoch == session) _state.value = JournalState(route = Route.AUTH, initialized = vault.initialized, error = "Unable to read the backup file.")
+            }
+        }
     }
 }

@@ -5,6 +5,8 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import androidx.room.*
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
 import java.security.KeyStore
@@ -29,7 +31,8 @@ data class Entry(
     val archived: Boolean = false,
     val deletedAt: Long? = null,
     val mood: String = "",
-    val tags: String = ""
+    val tags: String = "",
+    @ColumnInfo(defaultValue = "''") val document: String = ""
 )
 
 @Dao
@@ -37,25 +40,34 @@ interface Entries {
     @Query("SELECT * FROM entries ORDER BY journalDate DESC, modifiedAt DESC")
     fun observe(): Flow<List<Entry>>
     @Upsert suspend fun put(entry: Entry)
+    @Query("SELECT * FROM entries ORDER BY journalDate DESC, modifiedAt DESC")
+    suspend fun snapshot(): List<Entry>
+    @Upsert suspend fun putAll(entries: List<Entry>)
+    @Query("DELETE FROM entries")
+    suspend fun clear()
+    @Transaction suspend fun replace(entries: List<Entry>) { clear(); putAll(entries) }
     @Query("DELETE FROM entries WHERE id = :id AND deletedAt IS NOT NULL")
     suspend fun purge(id: String)
 }
 
-@Database(entities = [Entry::class], version = 1, exportSchema = false)
+@Database(entities = [Entry::class], version = 2, exportSchema = false)
 abstract class JournalDatabase : RoomDatabase() { abstract fun entries(): Entries }
 
 /** Password wraps a random database key; Android Keystore protects the envelope in addition.
  * The database key is separate from the password and is never stored as plaintext.
  */
-class Vault(private val context: Context) {
-    private val metadata = context.getSharedPreferences("vault_metadata", Context.MODE_PRIVATE)
+class Vault(private val context: Context, private val testNamespace: String? = null) {
+    private val suffix = testNamespace?.let { "-$it" } ?: ""
+    private val dbName = "journal$suffix.db"
+    private val keyAlias = "qalam-vault-envelope-v1$suffix"
+    private val metadata = context.getSharedPreferences("vault_metadata$suffix", Context.MODE_PRIVATE)
     private val random = SecureRandom()
     val initialized: Boolean get() = metadata.contains("envelope")
 
     fun create(password: CharArray): JournalDatabase {
         check(!initialized) { "A sanctuary already exists" }
         require(password.size >= 12) { "Use at least 12 characters" }
-        check(!context.getDatabasePath(DB_NAME).exists()) { "Unrecognized vault; recovery required" }
+        check(!context.getDatabasePath(dbName).exists()) { "Unrecognized vault; recovery required" }
         val key = bytes(32)
         val salt = bytes(16)
         var database: JournalDatabase? = null
@@ -76,7 +88,7 @@ class Vault(private val context: Context) {
         try {
             val salt = decode(requireNotNull(metadata.getString("salt", null)))
             val envelope = decode(requireNotNull(metadata.getString("envelope", null)))
-            check(context.getDatabasePath(DB_NAME).exists()) { "Vault files are missing" }
+            check(context.getDatabasePath(dbName).exists()) { "Vault files are missing" }
             val sealed = open(deviceKey(false), envelope, DEVICE_AAD)
             val passwordKey = derive(password, salt)
             val key = open(passwordKey, sealed, PASSWORD_AAD)
@@ -86,8 +98,13 @@ class Vault(private val context: Context) {
 
     private fun database(key: ByteArray): JournalDatabase {
         System.loadLibrary("sqlcipher")
-        val db = Room.databaseBuilder(context, JournalDatabase::class.java, DB_NAME)
+        val db = Room.databaseBuilder(context, JournalDatabase::class.java, dbName)
             .openHelperFactory(SupportOpenHelperFactory(key.copyOf()))
+            .addMigrations(object : Migration(1, 2) {
+                override fun migrate(db: SupportSQLiteDatabase) {
+                    db.execSQL("ALTER TABLE entries ADD COLUMN document TEXT NOT NULL DEFAULT ''")
+                }
+            })
             .build()
         try { db.openHelper.writableDatabase } catch (error: Throwable) { db.close(); throw error }
         return db
@@ -95,10 +112,10 @@ class Vault(private val context: Context) {
 
     private fun deviceKey(create: Boolean): SecretKey {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (store.getKey(ALIAS, null) as? SecretKey)?.let { return it }
+        (store.getKey(keyAlias, null) as? SecretKey)?.let { return it }
         check(create) { "Device key unavailable; recovery required" }
         return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
-            init(KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+            init(KeyGenParameterSpec.Builder(keyAlias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
                 .setKeySize(256).setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                 .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
             generateKey()
@@ -133,8 +150,6 @@ class Vault(private val context: Context) {
     private fun encode(bytes: ByteArray) = Base64.encodeToString(bytes, Base64.NO_WRAP)
     private fun decode(value: String) = Base64.decode(value, Base64.NO_WRAP)
     companion object {
-        private const val DB_NAME = "journal.db"
-        private const val ALIAS = "qalam-vault-envelope-v1"
         private val PASSWORD_AAD = "qalam:password:1".toByteArray()
         private val DEVICE_AAD = "qalam:device:1".toByteArray()
     }

@@ -10,7 +10,7 @@ Open issues before release:
 - Measure password derivation latency, persistent retry controls, lifecycle race conditions, process death, interruption and data loss paths on devices.
 - Make initialization transactional and create a recovery path for orphaned database or Keystore invalidation.
 - Verify actual database bytes, exported component boundaries, recent-app previews, logs and Android backup exclusions using instrumentation.
-- Implement biometric unlock with appropriate key authorization, password rotation, encrypted attachment handling and portable backup restoration independent of the device key.
+- Implement biometric unlock with appropriate key authorization, password rotation and encrypted attachment handling. Expand and verify the bounded, device-independent development backup format; see `BACKUP_FORMAT.md`.
 - Support sensitive input IME settings and clear clipboard behavior; inspect memory and log exposure.
 - No claims of protection from a compromised device, malicious keyboard or already-unlocked session.
 

@@ -11,7 +11,7 @@ This matrix is a snapshot of the early development branch, not a release certifi
 | Plain journal CRUD / calendar / favorites / archive and trash | Drafted | Actual emulator interaction and persistence tests |
 | Rich text / drafts / revision restore / attachments / metadata / multilingual editing | Open or incomplete | Functional, persistence and IME tests |
 | Search and archive performance | Drafted basic implementation | Benchmark thousands of entries; improve indexing and paging |
-| Full portable encrypted backup and restoration | Open, release-blocking | Fresh-device round trip, integrity, corruption, interruption, resource limits |
+| Full portable encrypted backup and restoration | Partial, release-blocking | Text snapshot codec and SAF integration drafted; fresh-device round trip, integrity, corruption, interruption, resource limits, streaming media and revision support |
 | Two living environments | Early procedural implementation | Visual refinement, asset licensing, screenshot and performance review |
 | Shared-element transitions | Drafted for entry previews | Forward/reverse/interruption recordings; other transitions remain open |
 | Choreography and springs | Drafted press spring, basic route motion | Authentication sequence, motion design, reference review, reduced motion |

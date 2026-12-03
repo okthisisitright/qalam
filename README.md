@@ -1,6 +1,6 @@
 # Qalam · قلم
 
-An offline Android journal and private sanctuary. **Development checkpoint, not a release candidate.** The existing implementation is not suitable for storing irreplaceable data: backup, rich text, and runtime security checks remain open.
+An offline Android journal and private sanctuary. **Development checkpoint, not a release candidate.** The existing implementation is not suitable for storing irreplaceable data: complete media-capable backup, rich text, and runtime security checks remain open.
 
 ## Develop
 
