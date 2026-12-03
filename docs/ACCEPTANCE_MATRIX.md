@@ -7,9 +7,9 @@ This matrix is a snapshot of the early development branch, not a release certifi
 | Decoy / eight taps / ten seconds / reset | Implemented | `EntranceTest`; `EntranceInstrumentedTest`; expiry, rapid interaction, backgrounding |
 | Password / setup / central lock | Drafted | Correct or invalid password, interruption, process death, navigation and intents |
 | Encryption / device key / SQLCipher | Drafted | Inspect database bytes; authenticated unlock; failure and recovery tests |
-| Biometrics / password rotation / persistent retry limits | Open | Instrumentation and key-invalidation cases |
+| Biometrics / password rotation / persistent retry limits | Partial | Password rewrapping and persistent retry delays drafted; biometric unlock, instrumentation and key-invalidation cases remain |
 | Plain journal CRUD / calendar / favorites / archive and trash | Drafted | Actual emulator interaction and persistence tests |
-| Rich text / drafts / revision restore / attachments / metadata / multilingual editing | Open or incomplete | Functional, persistence and IME tests |
+| Rich text / drafts / revision restore / attachments / metadata / multilingual editing | Partial | Native rich text, draft persistence, revision restore and metadata drafted; attachment and multilingual IME tests remain |
 | Search and archive performance | Drafted basic implementation | Benchmark thousands of entries; improve indexing and paging |
 | Full portable encrypted backup and restoration | Partial, release-blocking | Text snapshot codec and SAF integration drafted; fresh-device round trip, integrity, corruption, interruption, resource limits, streaming media and revision support |
 | Two living environments | Early procedural implementation | Visual refinement, asset licensing, screenshot and performance review |

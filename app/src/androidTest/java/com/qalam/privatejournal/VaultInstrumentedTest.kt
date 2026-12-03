@@ -25,7 +25,9 @@ class VaultInstrumentedTest {
             val bytes=ByteArray(16).also { DataInputStream(context.getDatabasePath("journal-$a.db").inputStream()).use { stream -> stream.readFully(it) } }
             assertFalse(bytes.contentEquals("SQLite format 3\u0000".toByteArray()))
             assertTrue(runCatching { source.unlock("not the password".toCharArray()) }.isFailure)
-            val reopened=source.unlock(password.toCharArray())
+            source.changePassword(password.toCharArray(),"rotated-device-password".toCharArray())
+            assertTrue(runCatching { source.unlock(password.toCharArray()) }.isFailure)
+            val reopened=source.unlock("rotated-device-password".toCharArray())
             val snapshot=try { BackupSnapshot(reopened.entries().snapshot(),Environment.REVERIE,false) } finally { reopened.close() }
             val encrypted=BackupCodec.encrypt(snapshot,backupPassword.toCharArray())
             val transferred=BackupCodec.decrypt(encrypted,backupPassword.toCharArray())

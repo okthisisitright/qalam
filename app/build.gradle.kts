@@ -4,6 +4,14 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
     id("org.jetbrains.kotlin.kapt")
 }
+val signingPath = providers.environmentVariable("QALAM_KEYSTORE_PATH").orNull
+val signingPassword = providers.environmentVariable("QALAM_KEYSTORE_PASSWORD").orNull
+val signingAlias = providers.environmentVariable("QALAM_KEY_ALIAS").orNull
+val signingKeyPassword = providers.environmentVariable("QALAM_KEY_PASSWORD").orNull
+val signingValues = listOf(signingPath, signingPassword, signingAlias, signingKeyPassword)
+require(signingValues.all { it.isNullOrBlank() } || signingValues.none { it.isNullOrBlank() }) {
+    "Provide all Qalam release signing settings or none."
+}
 android {
     namespace = "com.qalam.privatejournal"
     compileSdk = 35
@@ -21,7 +29,18 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
-    buildTypes { release { isMinifyEnabled = false } }
+    if (signingValues.none { it.isNullOrBlank() }) {
+        signingConfigs.create("production") {
+            storeFile = file(requireNotNull(signingPath))
+            storePassword = signingPassword
+            keyAlias = signingAlias
+            keyPassword = signingKeyPassword
+        }
+    }
+    buildTypes { release {
+        isMinifyEnabled = false
+        signingConfigs.findByName("production")?.let { signingConfig = it }
+    } }
 }
 dependencies {
     implementation(platform("androidx.compose:compose-bom:2025.05.01"))

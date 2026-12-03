@@ -10,7 +10,7 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
 
-data class BackupSnapshot(val entries: List<Entry>, val environment: Environment, val motion: Boolean)
+data class BackupSnapshot(val entries: List<Entry>, val environment: Environment, val motion: Boolean, val revisions:List<Revision> = emptyList())
 
 /** Initial portable text-only format. A bounded authenticated snapshot; never extracts arbitrary files.
  * A future media-capable revision must use a vetted streaming AEAD container.
@@ -31,7 +31,7 @@ object BackupCodec {
             require(password.size >= 12)
             val buffer = BoundedBuffer(MAX_FILE - HEADER_SIZE - 16)
             DataOutputStream(buffer).use { out ->
-                out.writeInt(2)
+                out.writeInt(3)
                 out.text(snapshot.environment.name)
                 out.writeBoolean(snapshot.motion)
                 require(snapshot.entries.size <= MAX_ENTRIES)
@@ -41,8 +41,12 @@ object BackupCodec {
                     out.writeLong(e.createdAt); out.writeLong(e.modifiedAt)
                     out.writeBoolean(e.favorite); out.writeBoolean(e.archived)
                     out.writeBoolean(e.deletedAt != null); e.deletedAt?.let(out::writeLong)
-                    out.text(e.mood); out.text(e.tags); out.text(e.document)
+                    out.text(e.mood); out.text(e.tags); out.text(e.document);out.optional(e.letterOpenDate)
                 }
+                require(snapshot.revisions.size<=MAX_ENTRIES)
+                out.writeInt(snapshot.revisions.size)
+                snapshot.revisions.forEach { r -> out.text(r.id);out.text(r.entryId);out.writeLong(r.recordedAt);out.text(r.title);out.text(r.body)
+                    out.text(r.document);out.text(r.journalDate);out.text(r.mood);out.text(r.tags);out.optional(r.letterOpenDate) }
             }
             clear = buffer.toByteArray()
             val salt = ByteArray(SALT_SIZE).also(random::nextBytes)
@@ -70,7 +74,7 @@ object BackupCodec {
             val nonce = header.copyOfRange(magic.size + SALT_SIZE, HEADER_SIZE)
             clear = cipher(Cipher.DECRYPT_MODE, password, salt, nonce, header).doFinal(file, HEADER_SIZE, file.size - HEADER_SIZE)
             return DataInputStream(ByteArrayInputStream(clear)).use { input ->
-                val schema = input.readInt(); require(schema in 1..2)
+                val schema = input.readInt(); require(schema in 1..3)
                 val environment = Environment.valueOf(input.text())
                 val motion = input.readBoolean()
                 val count = input.readInt(); require(count in 0..MAX_ENTRIES)
@@ -85,10 +89,22 @@ object BackupCodec {
                     val favorite = input.readBoolean(); val archived = input.readBoolean()
                     val deleted = if (input.readBoolean()) input.readLong().also { require(it >= 0) } else null
                     entries.add(Entry(id, title, body, date, created, modified, favorite, archived, deleted, input.text(), input.text(),
-                        if (schema >= 2) input.text() else ""))
+                        if (schema >= 2) input.text() else "",if(schema>=3)input.optionalDate() else null))
+                }
+                val revisions=ArrayList<Revision>()
+                if(schema>=3){
+                    val countRevisions=input.readInt();require(countRevisions in 0..MAX_ENTRIES)
+                    val revisionIds=HashSet<String>()
+                    repeat(countRevisions){
+                        val id=input.text();require(UUID.fromString(id).toString()==id&&revisionIds.add(id))
+                        val entryId=input.text();require(entryId in ids)
+                        val at=input.readLong();require(at>=0)
+                        val title=input.text();val body=input.text();val document=input.text();val date=input.text();require(LocalDate.parse(date).toString()==date)
+                        revisions.add(Revision(id,entryId,at,title,body,document,date,input.text(),input.text(),input.optionalDate()))
+                    }
                 }
                 require(input.read() == -1) { "Unexpected trailing payload" }
-                BackupSnapshot(entries, environment, motion)
+                BackupSnapshot(entries, environment, motion, revisions)
             }
         } finally { clear?.fill(0); password.fill('\u0000') }
     }
@@ -106,6 +122,8 @@ object BackupCodec {
         val bytes = value.toByteArray(Charsets.UTF_8); require(bytes.size <= MAX_STRING)
         writeInt(bytes.size); write(bytes)
     }
+    private fun DataOutputStream.optional(value:String?) { writeBoolean(value!=null);if(value!=null)text(value) }
+    private fun DataInputStream.optionalDate():String? = if(!readBoolean()) null else text().also{require(LocalDate.parse(it).toString()==it)}
     private fun DataInputStream.text(): String {
         val length = readInt(); require(length in 0..MAX_STRING && length <= available())
         return ByteArray(length).also(::readFully).toString(Charsets.UTF_8)

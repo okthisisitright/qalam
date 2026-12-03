@@ -4,8 +4,16 @@ on:
     branches: [main, qalam-product-development]
   pull_request:
   workflow_dispatch:
+    inputs:
+      sign_release:
+        description: 'Sign a production APK using owner-controlled environment secrets'
+        type: boolean
+        default: false
 permissions:
   contents: read
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   verify:
     runs-on: ubuntu-latest
@@ -23,6 +31,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.11.1'
+          cache-read-only: false
       - run: gradle --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease
       - name: Upload internal test APK
         uses: actions/upload-artifact@v4
@@ -52,6 +61,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.11.1'
+          cache-read-only: false
       - name: Enable emulator acceleration
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -77,3 +87,44 @@ jobs:
         with:
           name: synthetic-visual-evidence
           path: qa-evidence/
+  signed_release:
+    if: github.event_name == 'workflow_dispatch' && inputs.sign_release
+    needs: [verify, instrumented]
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - name: Require approved release readiness
+        run: grep -Fx 'Status: APPROVED' docs/RELEASE_READINESS.md
+      - name: Build with owner-controlled signing key
+        env:
+          QALAM_KEYSTORE_BASE64: ${{ secrets.QALAM_KEYSTORE_BASE64 }}
+          QALAM_KEYSTORE_PASSWORD: ${{ secrets.QALAM_KEYSTORE_PASSWORD }}
+          QALAM_KEY_ALIAS: ${{ secrets.QALAM_KEY_ALIAS }}
+          QALAM_KEY_PASSWORD: ${{ secrets.QALAM_KEY_PASSWORD }}
+        run: |
+          test -n "$QALAM_KEYSTORE_BASE64"
+          test -n "$QALAM_KEYSTORE_PASSWORD"
+          test -n "$QALAM_KEY_ALIAS"
+          test -n "$QALAM_KEY_PASSWORD"
+          export QALAM_KEYSTORE_PATH="$RUNNER_TEMP/qalam-release.jks"
+          umask 077
+          trap 'rm -f "$QALAM_KEYSTORE_PATH"' EXIT
+          printf '%s' "$QALAM_KEYSTORE_BASE64" | base64 --decode > "$QALAM_KEYSTORE_PATH"
+          gradle --no-daemon :app:assembleRelease
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify app/build/outputs/apk/release/app-release.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Qalam-owner-signed-release
+          path: app/build/outputs/apk/release/app-release.apk

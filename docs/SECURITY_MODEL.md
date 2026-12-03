@@ -7,10 +7,10 @@ The draft vault uses SQLCipher-backed Room and a cryptographically random 256-bi
 Open issues before release:
 
 - Evaluate vetted Argon2id implementation and versioned KDF parameters.
-- Measure password derivation latency, persistent retry controls, lifecycle race conditions, process death, interruption and data loss paths on devices.
+- Measure password derivation latency, lifecycle race conditions, process death, interruption and data loss paths on devices. The newest persistent retry delay stores the failure count and bounded wall-clock deadline; a manipulated device clock is a limitation.
 - Make initialization transactional and create a recovery path for orphaned database or Keystore invalidation.
 - Verify actual database bytes, exported component boundaries, recent-app previews, logs and Android backup exclusions using instrumentation.
-- Implement biometric unlock with appropriate key authorization, password rotation and encrypted attachment handling. Expand and verify the bounded, device-independent development backup format; see `BACKUP_FORMAT.md`.
+- Implement biometric unlock with appropriate key authorization and encrypted attachment handling. The password rotation source rewraps the existing database key; verify it against real devices and interrupted metadata writes. Expand and verify the bounded, device-independent development backup format; see `BACKUP_FORMAT.md`.
 - Support sensitive input IME settings and clear clipboard behavior; inspect memory and log exposure.
 - No claims of protection from a compromised device, malicious keyboard or already-unlocked session.
 

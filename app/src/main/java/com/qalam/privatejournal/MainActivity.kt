@@ -233,6 +233,12 @@ private fun Modifier.reveal(progress: Float, start: Float, end: Float, enabled: 
                             privateEntries.take(3).forEach { entry ->
                                 EntryRow(entry,p,Modifier.then(if(motion) Modifier.sharedBounds(rememberSharedContentState("entry-${entry.id}"),visible) else Modifier)) { model.open(entry) }
                             }
+                            val today=LocalDate.now()
+                            val memories=privateEntries.filter{runCatching{val date=LocalDate.parse(it.journalDate);date.year<today.year&&date.month==today.month&&date.dayOfMonth==today.dayOfMonth}.getOrDefault(false)}
+                            if(memories.isNotEmpty()) {
+                                Spacer(Modifier.height(18.dp));Text("On this day",fontFamily=Literary,fontSize=22.sp,color=p.ink)
+                                memories.take(3).forEach{entry->EntryRow(entry,p){model.open(entry)}}
+                            }
                         }
                     }
                     Route.EDITOR -> state.selected?.let { entry ->
@@ -276,6 +282,8 @@ private fun Modifier.reveal(progress: Float, start: Float, end: Float, enabled: 
     var focus by remember(entry.id) { mutableStateOf(false) }
     var delete by remember(entry.id) { mutableStateOf(false) }
     var details by remember(entry.id) { mutableStateOf(false) }
+    var history by remember(entry.id) { mutableStateOf(false) }
+    var revision by remember(entry.id) { mutableStateOf<Revision?>(null) }
     Column(modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(horizontal=25.dp)) {
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
             TextButton(model::back) { Text("‹ Back",color=p.accent) }
@@ -286,9 +294,10 @@ private fun Modifier.reveal(progress: Float, start: Float, end: Float, enabled: 
             TextButton({details=true}){Text(entry.journalDate+"  ·  Details",color=p.accent)}
             TextButton({ model.change(entry.copy(favorite=!entry.favorite)) }) { Text(if(entry.favorite) "★" else "☆",color=p.accent,fontSize=24.sp) }
         }
+        if(!focus&&entry.letterOpenDate!=null)Text("A letter to yourself · ${entry.letterOpenDate}",fontSize=13.sp,color=p.accent,modifier=Modifier.padding(bottom=8.dp))
         OutlinedTextField(entry.title,{ model.change(entry.copy(title=it)) }, Modifier.fillMaxWidth(),
             textStyle=TextStyle(fontFamily=Literary,fontSize=30.sp,color=p.ink),placeholder={Text("Untitled",color=p.muted)}, singleLine=true)
-        key(entry.id) {
+        key(entry.id,state.editorEpoch) {
             RichEditor(entry,p.ink,p.muted,p.accent,focus,Modifier.weight(1f).padding(top=12.dp)) { body, document ->
                 model.change(entry.copy(body=body,document=document))
             }
@@ -296,6 +305,7 @@ private fun Modifier.reveal(progress: Float, start: Float, end: Float, enabled: 
         if(!focus) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement=Arrangement.SpaceBetween, verticalAlignment=Alignment.CenterVertically) {
                 Text("${entry.body.trim().split(Regex("\\s+")).count{it.isNotBlank()}} words",color=p.muted,fontSize=12.sp)
+                TextButton({history=true}){Text("History",color=p.accent)}
                 TextButton({ delete=true }) { Text("Move to trash",color=p.muted) }
             }
         }
@@ -304,19 +314,33 @@ private fun Modifier.reveal(progress: Float, start: Float, end: Float, enabled: 
     if(delete) AlertDialog(onDismissRequest={delete=false},title={Text("Move to trash?")},text={Text("You can restore this entry from Memories.")},
         confirmButton={TextButton({delete=false;model.trash(entry)}){Text("Move")}},dismissButton={TextButton({delete=false}){Text("Cancel")}})
     if(details) EntryDetails(entry,onDismiss={details=false},onSave={model.change(it);details=false},onDuplicate={model.duplicate(entry);details=false})
+    if(history) AlertDialog(onDismissRequest={history=false},title={Text("Earlier words")},text={Column(Modifier.heightIn(max=400.dp).verticalScroll(rememberScrollState())){
+        if(state.revisions.isEmpty())Text("Meaningful revisions appear here as you continue writing.")
+        state.revisions.forEach{item-> TextButton({revision=item;history=false}){Column{
+            Text(java.time.Instant.ofEpochMilli(item.recordedAt).atZone(java.time.ZoneId.systemDefault()).toLocalDateTime().format(DateTimeFormatter.ofPattern("d MMM, HH:mm")))
+            Text(item.body.take(90),maxLines=2,color=p.muted)
+        }}}
+    }},confirmButton={TextButton({history=false}){Text("Close")}})
+    revision?.let{item->AlertDialog(onDismissRequest={revision=null},title={Text(item.title.ifBlank{"Earlier version"})},text={Column(Modifier.heightIn(max=400.dp).verticalScroll(rememberScrollState())){
+        Text(item.body);Spacer(Modifier.height(12.dp));Text("Restoring keeps your current version in history.",color=p.muted)
+    }},confirmButton={TextButton({model.restoreRevision(item);revision=null}){Text("Restore revision")}},dismissButton={TextButton({revision=null}){Text("Cancel")}})}
 }
 
 @Composable private fun EntryDetails(entry:Entry,onDismiss:()->Unit,onSave:(Entry)->Unit,onDuplicate:()->Unit) {
     var date by remember(entry.id){mutableStateOf(entry.journalDate)}
     var mood by remember(entry.id){mutableStateOf(entry.mood)}
     var tags by remember(entry.id){mutableStateOf(entry.tags)}
-    val valid=runCatching{LocalDate.parse(date).toString()==date}.getOrDefault(false)
+    var letter by remember(entry.id){mutableStateOf(entry.letterOpenDate.orEmpty())}
+    val dateValid=runCatching{LocalDate.parse(date).toString()==date}.getOrDefault(false)
+    val letterValid=letter.isBlank()||runCatching{LocalDate.parse(letter).toString()==letter}.getOrDefault(false)
     AlertDialog(onDismissRequest=onDismiss,title={Text("About this entry")},text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
-        OutlinedTextField(date,{date=it},label={Text("Journal date (YYYY-MM-DD)")},isError=!valid,singleLine=true)
+        OutlinedTextField(date,{date=it},label={Text("Journal date (YYYY-MM-DD)")},isError=!dateValid,singleLine=true)
         OutlinedTextField(mood,{mood=it},label={Text("Mood (optional)")},singleLine=true)
         OutlinedTextField(tags,{tags=it},label={Text("Tags (optional)")},singleLine=true)
+        OutlinedTextField(letter,{letter=it},label={Text("Letter opening date (optional)")},isError=!letterValid,singleLine=true)
+        Text("An opening date is a personal reminder, not a security lock.",fontSize=12.sp)
         TextButton(onClick=onDuplicate){Text("Duplicate entry")}
-    }},confirmButton={TextButton(onClick={onSave(entry.copy(journalDate=date,mood=mood,tags=tags))},enabled=valid){Text("Save details")}},dismissButton={TextButton(onDismiss){Text("Cancel")}})
+    }},confirmButton={TextButton(onClick={onSave(entry.copy(journalDate=date,mood=mood,tags=tags,letterOpenDate=letter.ifBlank{null}))},enabled=dateValid&&letterValid){Text("Save details")}},dismissButton={TextButton(onDismiss){Text("Cancel")}})
 }
 
 @Composable private fun Memories(state: JournalState,p: Palette,model:JournalModel, row:@Composable (Entry)->Unit) {
@@ -403,6 +427,7 @@ private fun Modifier.reveal(progress: Float, start: Float, end: Float, enabled: 
 
 @Composable private fun Settings(state:JournalState,p:Palette,model:JournalModel,exportBackup:(CharArray)->Unit,importBackup:()->Unit,previewModifier:@Composable (Environment)->Modifier) {
     var exportDialog by remember { mutableStateOf(false) }
+    var passwordDialog by remember { mutableStateOf(false) }
     var passphrase by remember { mutableStateOf("") }
     var confirmation by remember { mutableStateOf("") }
     Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(horizontal=25.dp)){
@@ -424,6 +449,10 @@ private fun Modifier.reveal(progress: Float, start: Float, end: Float, enabled: 
         Action(if (state.busy) "Preparing…" else "Export encrypted backup",p,enabled=!state.busy,motion=state.motion){exportDialog=true}
         TextButton(onClick=importBackup,enabled=!state.busy){Text("Restore backup…",color=p.accent)}
         HorizontalDivider(color=p.muted.copy(alpha=.2f));Spacer(Modifier.height(24.dp))
+        Text("Privacy",fontFamily=Literary,fontSize=22.sp,color=p.ink)
+        TextButton(onClick={passwordDialog=true},enabled=!state.busy){Text("Change sanctuary password",color=p.accent)}
+        Text("Automatically locks whenever you leave the application.",color=p.muted,fontSize=13.sp,lineHeight=19.sp)
+        Spacer(Modifier.height(20.dp))
         Text("Development build",color=p.muted,fontSize=12.sp)
         Text("Do not use for irreplaceable writing until portable backup and security verification are complete.",color=p.muted,lineHeight=21.sp)
         Spacer(Modifier.height(20.dp));Action("Lock sanctuary",p,motion=state.motion,onClick=model::lock)
@@ -435,4 +464,12 @@ private fun Modifier.reveal(progress: Float, start: Float, end: Float, enabled: 
             OutlinedTextField(confirmation,{confirmation=it},label={Text("Confirm passphrase")},singleLine=true,visualTransformation=PasswordVisualTransformation())
         }},confirmButton={TextButton(onClick={exportDialog=false;exportBackup(passphrase.toCharArray());passphrase="";confirmation=""},enabled=passphrase.length>=12&&passphrase==confirmation){Text("Choose file")}},
         dismissButton={TextButton({exportDialog=false;passphrase="";confirmation=""}){Text("Cancel")}})
+    if(passwordDialog){
+        var current by remember { mutableStateOf("") };var next by remember{mutableStateOf("")};var repeat by remember{mutableStateOf("")}
+        AlertDialog(onDismissRequest={passwordDialog=false},title={Text("Change password")},text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
+            OutlinedTextField(current,{current=it},label={Text("Current password")},singleLine=true,visualTransformation=PasswordVisualTransformation(),keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password))
+            OutlinedTextField(next,{next=it},label={Text("New password")},singleLine=true,visualTransformation=PasswordVisualTransformation(),keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password))
+            OutlinedTextField(repeat,{repeat=it},label={Text("Confirm new password")},singleLine=true,visualTransformation=PasswordVisualTransformation(),keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password))
+        }},confirmButton={TextButton(onClick={model.changePassword(current.toCharArray(),next.toCharArray());current="";next="";repeat="";passwordDialog=false},enabled=current.isNotBlank()&&next.length>=12&&next==repeat){Text("Change password")}},dismissButton={TextButton({passwordDialog=false}){Text("Cancel")}})
+    }
 }

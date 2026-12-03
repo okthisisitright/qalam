@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.Flow
 import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
 import java.security.KeyStore
 import java.security.SecureRandom
+import java.util.UUID
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -32,25 +33,56 @@ data class Entry(
     val deletedAt: Long? = null,
     val mood: String = "",
     val tags: String = "",
-    @ColumnInfo(defaultValue = "''") val document: String = ""
+    @ColumnInfo(defaultValue = "''") val document: String = "",
+    val letterOpenDate: String? = null
 )
+
+@Entity(tableName="revisions",foreignKeys=[ForeignKey(entity=Entry::class,parentColumns=["id"],childColumns=["entryId"],onDelete=ForeignKey.CASCADE)],
+    indices=[Index("entryId"),Index("recordedAt")])
+data class Revision(@PrimaryKey val id:String,val entryId:String,val recordedAt:Long,val title:String,val body:String,
+    val document:String,val journalDate:String,val mood:String,val tags:String,val letterOpenDate:String?) {
+    companion object { fun of(entry:Entry)=Revision(UUID.randomUUID().toString(),entry.id,System.currentTimeMillis(),entry.title,entry.body,
+        entry.document,entry.journalDate,entry.mood,entry.tags,entry.letterOpenDate) }
+}
 
 @Dao
 interface Entries {
     @Query("SELECT * FROM entries ORDER BY journalDate DESC, modifiedAt DESC")
     fun observe(): Flow<List<Entry>>
     @Upsert suspend fun put(entry: Entry)
+    @Query("SELECT * FROM entries WHERE id=:id") suspend fun find(id:String):Entry?
+    @Query("SELECT * FROM revisions WHERE entryId=:entryId ORDER BY recordedAt DESC") fun revisions(entryId:String):Flow<List<Revision>>
+    @Query("SELECT * FROM revisions ORDER BY recordedAt DESC") suspend fun snapshotRevisions():List<Revision>
+    @Query("SELECT MAX(recordedAt) FROM revisions WHERE entryId=:entryId") suspend fun latestRevision(entryId:String):Long?
+    @Insert suspend fun insertRevision(revision:Revision)
+    @Insert suspend fun insertRevisions(revisions:List<Revision>)
+    @Query("DELETE FROM revisions WHERE entryId=:entryId AND id NOT IN (SELECT id FROM revisions WHERE entryId=:entryId ORDER BY recordedAt DESC LIMIT 50)") suspend fun trimRevisions(entryId:String)
+    @Transaction suspend fun save(entry:Entry) {
+        val previous=find(entry.id)
+        if(previous!=null && (previous.body.length>=12||previous.title.isNotBlank()) && (previous.body!=entry.body || previous.document!=entry.document || previous.title!=entry.title)) {
+            val last=latestRevision(entry.id)
+            if(last==null || System.currentTimeMillis()-last>=120_000L){insertRevision(Revision.of(previous));trimRevisions(entry.id)}
+        }
+        put(entry)
+    }
+    @Transaction suspend fun restoreRevision(current:Entry,revision:Revision):Entry {
+        require(current.id==revision.entryId)
+        insertRevision(Revision.of(current));trimRevisions(current.id)
+        val restored=current.copy(title=revision.title,body=revision.body,document=revision.document,journalDate=revision.journalDate,
+            mood=revision.mood,tags=revision.tags,letterOpenDate=revision.letterOpenDate,modifiedAt=System.currentTimeMillis())
+        put(restored);return restored
+    }
     @Query("SELECT * FROM entries ORDER BY journalDate DESC, modifiedAt DESC")
     suspend fun snapshot(): List<Entry>
     @Upsert suspend fun putAll(entries: List<Entry>)
     @Query("DELETE FROM entries")
     suspend fun clear()
-    @Transaction suspend fun replace(entries: List<Entry>) { clear(); putAll(entries) }
+    @Transaction suspend fun replace(entries: List<Entry>, revisions:List<Revision> = emptyList()) { clear(); putAll(entries); insertRevisions(revisions) }
     @Query("DELETE FROM entries WHERE id = :id AND deletedAt IS NOT NULL")
     suspend fun purge(id: String)
 }
 
-@Database(entities = [Entry::class], version = 2, exportSchema = false)
+@Database(entities = [Entry::class, Revision::class], version = 3, exportSchema = false)
 abstract class JournalDatabase : RoomDatabase() { abstract fun entries(): Entries }
 
 /** Password wraps a random database key; Android Keystore protects the envelope in addition.
@@ -86,14 +118,31 @@ class Vault(private val context: Context, private val testNamespace: String? = n
 
     fun unlock(password: CharArray): JournalDatabase {
         try {
-            val salt = decode(requireNotNull(metadata.getString("salt", null)))
-            val envelope = decode(requireNotNull(metadata.getString("envelope", null)))
             check(context.getDatabasePath(dbName).exists()) { "Vault files are missing" }
-            val sealed = open(deviceKey(false), envelope, DEVICE_AAD)
-            val passwordKey = derive(password, salt)
-            val key = open(passwordKey, sealed, PASSWORD_AAD)
+            val key = passwordKey(password)
             return try { database(key) } finally { key.fill(0) }
         } finally { password.fill('\u0000') }
+    }
+
+    private fun passwordKey(password:CharArray):ByteArray {
+        val salt=decode(requireNotNull(metadata.getString("salt",null)))
+        val envelope=decode(requireNotNull(metadata.getString("envelope",null)))
+        val sealed=open(deviceKey(false),envelope,DEVICE_AAD)
+        return open(derive(password,salt),sealed,PASSWORD_AAD)
+    }
+
+    /** Rewrap the existing database key; the encrypted database itself remains unchanged. */
+    fun changePassword(current:CharArray,replacement:CharArray) {
+        try {
+            require(replacement.size>=12)
+            val key=passwordKey(current)
+            try {
+                val salt=bytes(16)
+                val sealed=seal(derive(replacement,salt),key,PASSWORD_AAD)
+                val envelope=seal(deviceKey(false),sealed,DEVICE_AAD)
+                check(metadata.edit().putString("salt",encode(salt)).putString("envelope",encode(envelope)).commit())
+            }finally{key.fill(0)}
+        }finally{current.fill('\u0000');replacement.fill('\u0000')}
     }
 
     private fun database(key: ByteArray): JournalDatabase {
@@ -103,6 +152,13 @@ class Vault(private val context: Context, private val testNamespace: String? = n
             .addMigrations(object : Migration(1, 2) {
                 override fun migrate(db: SupportSQLiteDatabase) {
                     db.execSQL("ALTER TABLE entries ADD COLUMN document TEXT NOT NULL DEFAULT ''")
+                }
+            },object : Migration(2,3) {
+                override fun migrate(db:SupportSQLiteDatabase) {
+                    db.execSQL("ALTER TABLE entries ADD COLUMN letterOpenDate TEXT")
+                    db.execSQL("CREATE TABLE IF NOT EXISTS revisions (id TEXT NOT NULL PRIMARY KEY, entryId TEXT NOT NULL, recordedAt INTEGER NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, document TEXT NOT NULL, journalDate TEXT NOT NULL, mood TEXT NOT NULL, tags TEXT NOT NULL, letterOpenDate TEXT, FOREIGN KEY(entryId) REFERENCES entries(id) ON UPDATE NO ACTION ON DELETE CASCADE)")
+                    db.execSQL("CREATE INDEX IF NOT EXISTS index_revisions_entryId ON revisions(entryId)")
+                    db.execSQL("CREATE INDEX IF NOT EXISTS index_revisions_recordedAt ON revisions(recordedAt)")
                 }
             })
             .build()
