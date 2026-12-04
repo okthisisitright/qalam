@@ -528,11 +528,14 @@ class JournalModel(application: Application) : AndroidViewModel(application) {
 
     suspend fun storageUsage(): Pair<Long, Long>? {
         val db = database ?: return null
-        return access.withLock { withContext(Dispatchers.IO) {
-            val path = getApplication<Application>().getDatabasePath("journal.db")
-            val allocated = path.length() + File(path.path + "-wal").length() + File(path.path + "-shm").length()
-            allocated to db.media().totalBytes()
-        } }
+        return access.withLock {
+            if (database !== db) return@withLock null
+            withContext(Dispatchers.IO) {
+                val path = getApplication<Application>().getDatabasePath("journal.db")
+                val allocated = path.length() + File(path.path + "-wal").length() + File(path.path + "-shm").length()
+                allocated to db.media().totalBytes()
+            }
+        }
     }
 
     fun showImage(media: VaultMedia) {
@@ -597,7 +600,9 @@ class JournalModel(application: Application) : AndroidViewModel(application) {
         return access.withLock {
             if (database !== db) return@withLock null
             val media = db.media().find(id)?.takeIf { it.owner == entryId && it.kind == MediaKind.PHOTO.name }
-            media?.let { withContext(Dispatchers.IO) { MediaStore.preview(db.media(), it, 240) } }
+            media?.let {
+                withContext(Dispatchers.IO) { runCatching { MediaStore.preview(db.media(), it, 240) }.getOrNull() }
+            }
         }
     }
 
