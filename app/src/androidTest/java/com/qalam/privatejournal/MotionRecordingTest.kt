@@ -66,7 +66,11 @@ class MotionRecordingTest {
 
                 mark("entry preview")
                 click("‹ Back")
+                await("‹ Calendar")
+                pause()
                 click("‹ Calendar")
+                await("Today")
+                pause()
                 touch(requireNotNull(locations["Memories"]))
                 await("Search your journal")
                 pause()
