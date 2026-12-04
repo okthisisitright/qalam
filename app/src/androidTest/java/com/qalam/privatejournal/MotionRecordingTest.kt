@@ -42,7 +42,7 @@ class MotionRecordingTest {
 
                 mark("rapid tabs")
                 val locations = listOf("Journal", "Calendar", "Memories").associateWith { label ->
-                    Rect().also { tab(label).getBoundsInScreen(it) }
+                    Rect().also { await(label).getBoundsInScreen(it) }
                 }
                 for (label in listOf("Calendar", "Memories", "Journal", "Memories", "Calendar")) {
                     touch(requireNotNull(locations[label]))
@@ -90,22 +90,11 @@ class MotionRecordingTest {
     private fun mark(phase: String) = android.util.Log.i("QalamMotion", "${SystemClock.elapsedRealtime()} $phase")
     private fun pause() = SystemClock.sleep(650)
     private fun await(label: String) = waitFor(label) { matches(it, label) }
-    private fun click(label: String) = actionable(waitFor(label) { node ->
-        matches(node, label) && generateSequence(node) { it.parent }.any { it.isEnabled && it.isClickable }
-    })
+    private fun click(label: String) = actionable(await(label))
     private fun matches(node: AccessibilityNodeInfo, label: String): Boolean =
         node.text?.toString() == label || node.contentDescription?.toString() == label
 
-    private fun tab(label: String) = waitFor(label) { node ->
-        matches(node, label) && generateSequence(node) { it.parent }.any { it.isClickable }
-    }
-
-    private fun actionable(node: AccessibilityNodeInfo) {
-        val target = generateSequence(node) { it.parent }.firstOrNull { it.isClickable }
-        if (target?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true) return
-        val bounds = Rect().also(node::getBoundsInScreen)
-        touch(bounds)
-    }
+    private fun actionable(node: AccessibilityNodeInfo) = touch(Rect().also(node::getBoundsInScreen))
 
     private fun touch(bounds: Rect) {
         check(!bounds.isEmpty) { "Control is outside the viewport." }
