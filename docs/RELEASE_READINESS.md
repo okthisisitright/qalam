@@ -2,7 +2,7 @@
 
 Status: NO-GO
 
-Qalam 0.4.0-dev is the gratitude journal redesign. The verification workflow produces a debug-signed `Qalam.apk` for internal testing. The Android application ID remains `com.qalam.privatejournal`. See [PR #2](https://github.com/okthisisitright/qalam/pull/2) and [Android verification](https://github.com/okthisisitright/qalam/actions/workflows/android.yml?query=branch%3Aqalam-acceptance).
+Qalam 0.5.2-dev is the visual, motion and editor overhaul. The verification workflow produces a debug-signed `Qalam.apk` for internal testing. The Android application ID remains `com.qalam.privatejournal`. See [PR #2](https://github.com/okthisisitright/qalam/pull/2) and [Android verification](https://github.com/okthisisitright/qalam/actions/workflows/android.yml?query=branch%3Aqalam-acceptance).
 
 ## Verified build and inherited evidence
 
@@ -14,7 +14,7 @@ Qalam 0.4.0-dev is the gratitude journal redesign. The verification workflow pro
 ## Open production gates
 
 - On physical devices, verify biometric enrollment and invalidation, TalkBack and scaled text, Arabic and Urdu input, visibility in recent apps, and 16 KB runtime behavior.
-- Capture and review interrupted transitions, gestures, image and environment changes, and reduced-motion behavior across screen sizes. Measure release-like startup, scrolling and power use on representative phones.
+- Measure release-like startup, frame timing, scrolling and power use on representative phones. The emulator profile still has keyboard, navigation and calendar frame spikes.
 - Exercise file-picker cancellation, low device storage, sudden process termination, and backup migration across physical devices. Synthetic emulator evidence covers an independent local sandbox and controlled corruption cases.
 - Provision owner-controlled signing and confirm update behavior with the release identity on an Android device.
 

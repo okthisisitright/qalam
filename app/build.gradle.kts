@@ -19,8 +19,8 @@ android {
         applicationId = "com.qalam.privatejournal"
         minSdk = 29
         targetSdk = 35
-        versionCode = 6
-        versionName = "0.5.1-dev"
+        versionCode = 7
+        versionName = "0.5.2-dev"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildFeatures { compose = true; buildConfig = true }

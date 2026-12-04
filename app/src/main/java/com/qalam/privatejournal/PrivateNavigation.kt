@@ -63,9 +63,11 @@ internal fun PrivateNavigation(
                 val transition = when {
                     !motion -> EnterTransition.None togetherWith ExitTransition.None
                     lateral -> (
-                        slideInHorizontally(position) { direction * horizontal * it / 7 } + fadeIn(tween(170))
+                        slideInHorizontally(position) { direction * horizontal * it / 7 } +
+                            fadeIn(tween(150), initialAlpha = .58f)
                     ) togetherWith (
-                        slideOutHorizontally(position) { -direction * horizontal * it / 9 } + fadeOut(tween(140))
+                        slideOutHorizontally(position) { -direction * horizontal * it / 9 } +
+                            fadeOut(tween(155), targetAlpha = .18f)
                     )
                     from in sharedDestinations || to in sharedDestinations ->
                         fadeIn(tween(165)) togetherWith fadeOut(tween(130))
