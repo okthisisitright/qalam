@@ -1,6 +1,7 @@
 package com.qalam.privatejournal
 
 import android.graphics.Bitmap
+import android.os.SystemClock
 import android.text.style.StyleSpan
 import android.view.View
 import android.view.ViewGroup
@@ -16,6 +17,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.runner.RunWith
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /** Captures synthetic-only emulator screens; production FLAG_SECURE is never changed by app code. */
 @RunWith(AndroidJUnit4::class)
@@ -29,53 +32,90 @@ class VisualEvidenceTest {
         return null
     }
 
-    private fun capture(name:String) {
+    private fun capture(name: String, expectedText: String) {
+        compose.onNodeWithText(expectedText, substring = false).assertIsDisplayed()
+        compose.waitForIdle()
         val instrumentation=InstrumentationRegistry.getInstrumentation()
         val directory=(InstrumentationRegistry.getArguments().getString("additionalTestOutputDir")?.let(::File)
             ?: File(instrumentation.targetContext.filesDir, "qalam-evidence")).apply { mkdirs() }
-        compose.activityRule.scenario.onActivity { it.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE) }
+        val frame = CountDownLatch(1)
+        compose.activityRule.scenario.onActivity {
+            it.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            val decor = it.window.decorView
+            if (decor.isHardwareAccelerated) {
+                decor.viewTreeObserver.registerFrameCommitCallback { frame.countDown() }
+            } else {
+                decor.postOnAnimation { frame.countDown() }
+            }
+            decor.postInvalidateOnAnimation()
+        }
         try {
-            instrumentation.waitForIdleSync()
-            compose.waitForIdle()
-            val screen=requireNotNull(instrumentation.uiAutomation.takeScreenshot())
-            File(directory,"$name.png").outputStream().use{ check(screen.compress(Bitmap.CompressFormat.PNG,100,it)) }
-            screen.recycle()
+            frame.await(3, TimeUnit.SECONDS)
+            // Compose can be idle before the Android window transaction is visible on the display.
+            SystemClock.sleep(400)
+            val deadline = SystemClock.elapsedRealtime() + 3_000
+            while (SystemClock.elapsedRealtime() < deadline) {
+                val screen = instrumentation.uiAutomation.takeScreenshot()
+                if (screen != null) {
+                    try {
+                        if (hasVisibleContent(screen)) {
+                            File(directory, "$name.png").outputStream().use {
+                                check(screen.compress(Bitmap.CompressFormat.PNG, 100, it))
+                            }
+                            return
+                        }
+                    } finally {
+                        screen.recycle()
+                    }
+                }
+                SystemClock.sleep(120)
+            }
+            error("No rendered screenshot for $name")
         } finally {
             compose.activityRule.scenario.onActivity { it.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE) }
         }
     }
 
+    private fun hasVisibleContent(screen: Bitmap): Boolean {
+        val colors = HashSet<Int>()
+        for (row in 1..24) for (column in 1..16) {
+            colors += screen.getPixel(screen.width * column / 17, screen.height * row / 25)
+            if (colors.size >= 4) return true
+        }
+        return false
+    }
+
     @Test fun syntheticVisualPath() {
-        capture("01-decoy")
+        capture("01-decoy", "Layout playground")
         repeat(8){compose.onNodeWithText("build 0.1.0").performClick()}
-        capture("02-authentication")
+        capture("02-authentication", "Password")
         compose.onNodeWithText("Password",substring=false).performTextInput("synthetic-visual-password")
         if(compose.onAllNodesWithText("Confirm password").fetchSemanticsNodes().isNotEmpty()) {
             compose.onNodeWithText("Confirm password").performTextInput("synthetic-visual-password")
             compose.onNodeWithText("Create sanctuary").performScrollTo().performClick()
         } else compose.onNodeWithText("Enter",substring=false).performScrollTo().performClick()
         compose.waitUntil(30_000){compose.onAllNodesWithText("Begin writing").fetchSemanticsNodes().isNotEmpty()}
-        capture("03-evergreen")
+        capture("03-evergreen", "Begin writing")
         compose.onNodeWithText("Begin writing").performClick()
         compose.waitUntil(15_000){compose.onAllNodesWithText("‹ Back").fetchSemanticsNodes().isNotEmpty()}
-        capture("04-writing-studio")
+        capture("04-writing-studio", "Focus")
         compose.onNodeWithText("‹ Back").performClick()
         compose.onNodeWithText("Memories",substring=false).performScrollTo().performClick()
-        capture("05-memories")
+        capture("05-memories", "Search your journal")
         compose.onNodeWithText("‹ Sanctuary").performClick()
         compose.onNodeWithText("Calendar",substring=false).performScrollTo().performClick()
-        capture("06-calendar")
+        capture("06-calendar", "Today")
         compose.onNodeWithText("‹ Sanctuary").performClick()
         compose.onNodeWithText("Settings",substring=false).performScrollTo().performClick()
-        capture("07-settings")
+        capture("07-settings", "Living environment")
         compose.onNodeWithText("Export encrypted backup").performScrollTo().performClick()
-        capture("10-backup-passphrase")
+        capture("10-backup-passphrase", "Protect your backup")
         compose.onNodeWithText("Cancel", substring=false).performClick()
         compose.onNodeWithText("Reverie",substring=true).performScrollTo().performClick()
-        capture("08-reverie-preview")
+        capture("08-reverie-preview", "Make this my sanctuary")
         compose.onNodeWithText("Make this my sanctuary").performClick()
         compose.onNodeWithText("‹ Sanctuary").performScrollTo().performClick()
-        capture("09-reverie")
+        capture("09-reverie", "Begin writing")
         compose.onNodeWithText("Begin writing").performClick()
         compose.onNode(hasSetTextAction()).performTextInput("A synthetic afternoon")
         val words = "The paths looked quiet after the rain.\nصبح بخیر\nأهلاً وسهلاً"
@@ -90,14 +130,14 @@ class VisualEvidenceTest {
             val editor = requireNotNull(nativeEditor(activity.window.decorView))
             assertEquals(1, editor.text.getSpans(0, editor.text.length, StyleSpan::class.java).size)
         }
-        capture("11-formatted-writing")
+        capture("11-formatted-writing", "Focus")
         compose.onNodeWithText("Focus", substring=false).performClick()
-        capture("12-focus")
+        capture("12-focus", "Done")
         compose.activityRule.scenario.recreate()
         compose.onNodeWithText("Layout playground").assertIsDisplayed()
-        capture("13-concealed")
+        capture("13-concealed", "Layout playground")
         repeat(8){compose.onNodeWithText("build 0.1.0").performClick()}
-        capture("14-password")
+        capture("14-password", "Password")
         compose.onNodeWithText("Password",substring=false).performTextInput("synthetic-visual-password")
         compose.onNodeWithText("Enter",substring=false).performScrollTo().performClick()
         compose.waitUntil(30_000) { compose.onAllNodesWithText("A synthetic afternoon", substring=false).fetchSemanticsNodes().isNotEmpty() }

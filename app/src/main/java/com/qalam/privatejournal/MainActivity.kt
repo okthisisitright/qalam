@@ -351,7 +351,7 @@ private fun Modifier.reveal(progress: Float, start: Float, end: Float, enabled: 
             val visible = this
             Surface(Modifier.fillMaxSize(), color = p.paper, contentColor = p.ink) {
                 when(route) {
-                    Route.SANCTUARY -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                    Route.SANCTUARY -> Column(Modifier.fillMaxSize().navigationBarsPadding().verticalScroll(rememberScrollState())) {
                         val textScale = androidx.compose.ui.platform.LocalDensity.current.fontScale.coerceIn(1f, 2f)
                         Box(Modifier.fillMaxWidth().height((510 + (textScale - 1) * 220).dp)) {
                             Landscape(p, drift && state.route == Route.SANCTUARY, artwork = artwork, cinematic = cinematic)
