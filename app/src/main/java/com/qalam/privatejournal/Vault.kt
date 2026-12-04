@@ -74,6 +74,10 @@ interface Entries {
     }
     @Query("SELECT * FROM entries ORDER BY journalDate DESC, modifiedAt DESC")
     suspend fun snapshot(): List<Entry>
+    @Query("SELECT COUNT(*) FROM entries") suspend fun countEntries():Int
+    @Query("SELECT COUNT(*) FROM revisions") suspend fun countRevisions():Int
+    @Query("SELECT * FROM entries WHERE id > :after ORDER BY id LIMIT 1") suspend fun nextEntry(after:String):Entry?
+    @Query("SELECT * FROM revisions WHERE id > :after ORDER BY id LIMIT 1") suspend fun nextRevision(after:String):Revision?
     @Upsert suspend fun putAll(entries: List<Entry>)
     @Query("DELETE FROM entries")
     suspend fun clear()
@@ -82,8 +86,11 @@ interface Entries {
     suspend fun purge(id: String)
 }
 
-@Database(entities = [Entry::class, Revision::class], version = 3, exportSchema = false)
-abstract class JournalDatabase : RoomDatabase() { abstract fun entries(): Entries }
+@Database(entities = [Entry::class, Revision::class, VaultMedia::class, MediaChunk::class, VaultOptions::class], version = 4, exportSchema = false)
+abstract class JournalDatabase : RoomDatabase() {
+    abstract fun entries(): Entries
+    abstract fun media(): MediaDao
+}
 
 /** Password wraps a random database key; Android Keystore protects the envelope in addition.
  * The database key is separate from the password and is never stored as plaintext.
@@ -159,6 +166,13 @@ class Vault(private val context: Context, private val testNamespace: String? = n
                     db.execSQL("CREATE TABLE IF NOT EXISTS revisions (id TEXT NOT NULL PRIMARY KEY, entryId TEXT NOT NULL, recordedAt INTEGER NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, document TEXT NOT NULL, journalDate TEXT NOT NULL, mood TEXT NOT NULL, tags TEXT NOT NULL, letterOpenDate TEXT, FOREIGN KEY(entryId) REFERENCES entries(id) ON UPDATE NO ACTION ON DELETE CASCADE)")
                     db.execSQL("CREATE INDEX IF NOT EXISTS index_revisions_entryId ON revisions(entryId)")
                     db.execSQL("CREATE INDEX IF NOT EXISTS index_revisions_recordedAt ON revisions(recordedAt)")
+                }
+            }, object : Migration(3, 4) {
+                override fun migrate(db:SupportSQLiteDatabase) {
+                    db.execSQL("CREATE TABLE vault_media (id TEXT NOT NULL PRIMARY KEY, owner TEXT, kind TEXT NOT NULL, mime TEXT NOT NULL, label TEXT NOT NULL, byteCount INTEGER NOT NULL, FOREIGN KEY(owner) REFERENCES entries(id) ON UPDATE NO ACTION ON DELETE CASCADE)")
+                    db.execSQL("CREATE INDEX index_vault_media_owner ON vault_media(owner)")
+                    db.execSQL("CREATE TABLE media_chunks (mediaId TEXT NOT NULL, chunkIndex INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY(mediaId, chunkIndex), FOREIGN KEY(mediaId) REFERENCES vault_media(id) ON UPDATE NO ACTION ON DELETE CASCADE)")
+                    db.execSQL("CREATE TABLE vault_options (id INTEGER NOT NULL PRIMARY KEY, environment TEXT NOT NULL, motion INTEGER NOT NULL, wallpaper TEXT, sound TEXT NOT NULL, volume INTEGER NOT NULL, graphics TEXT NOT NULL, writingSize INTEGER NOT NULL, writingSpacing INTEGER NOT NULL, writingFont TEXT NOT NULL)")
                 }
             })
             .build()

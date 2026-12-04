@@ -87,7 +87,8 @@ private object DocumentFormat {
 }
 
 @Composable
-fun RichEditor(entry: Entry, ink: Color, muted: Color, accent: Color, focus: Boolean, modifier: Modifier = Modifier, update: (String,String)->Unit) {
+fun RichEditor(entry: Entry, ink: Color, muted: Color, accent: Color, focus: Boolean, modifier: Modifier = Modifier,
+    options: VaultOptions = VaultOptions(), update: (String,String)->Unit) {
     val latestUpdate by rememberUpdatedState(update)
     var editor by remember(entry.id) { mutableStateOf<EditText?>(null) }
     val history = remember(entry.id) { ArrayDeque<Document>() }
@@ -142,7 +143,12 @@ fun RichEditor(entry: Entry, ink: Color, muted: Color, accent: Color, focus: Boo
                 inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
                 imeOptions=EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
                 textDirection=View.TEXT_DIRECTION_FIRST_STRONG
-                typeface=ResourcesCompat.getFont(context,R.font.literata);textSize=19f;setLineSpacing(0f,1.38f)
+                typeface = when(options.writingFont) {
+                    "literary" -> ResourcesCompat.getFont(context,R.font.literata)
+                    "sans" -> ResourcesCompat.getFont(context,R.font.manrope)
+                    else -> android.graphics.Typeface.DEFAULT
+                }
+                textSize=options.writingSize.toFloat();setLineSpacing(0f,options.writingSpacing/100f)
                 hint="Let the words come…";setTextColor(ink.toArgb());setHintTextColor(muted.toArgb())
                 setText(DocumentFormat.restore(previous))
                 addTextChangedListener(object:TextWatcher{

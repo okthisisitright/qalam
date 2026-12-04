@@ -2,6 +2,7 @@ package com.qalam.privatejournal
 
 import android.os.Bundle
 import android.animation.ValueAnimator
+import android.graphics.Bitmap
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -52,6 +53,8 @@ class MainActivity : ComponentActivity() {
             val state by model.state.collectAsStateWithLifecycle()
             val exportPicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream"), model::writeExport)
             val importPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument(), model::selectBackup)
+            val mediaPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument(), model::selectMedia)
+            val pickMedia = { kind: MediaKind -> model.requestMedia(kind) { mediaPicker.launch(it) } }
             val importBackup = { importPicker.launch(arrayOf("*/*")) }
             val exportBackup = { password: CharArray -> model.prepareExport(password) {
                 exportPicker.launch("Qalam_Backup_${LocalDate.now()}.qalam")
@@ -61,7 +64,7 @@ class MainActivity : ComponentActivity() {
                 when (state.route) {
                     Route.DEMO -> Demo(model::activate)
                     Route.AUTH -> Authentication(state, model::authenticate, model::lock, importBackup)
-                    else -> SanctuaryApp(state, model, exportBackup, importBackup)
+                    else -> SanctuaryApp(state, model, exportBackup, importBackup, pickMedia)
                 }
             }
         }
@@ -120,7 +123,7 @@ private fun palette(theme: Environment) = when (theme) {
             Image(painterResource(R.drawable.qalam_calligraphy), "Qalam", Modifier.size(110.dp).align(Alignment.CenterHorizontally))
             Spacer(Modifier.height(28.dp))
             Heading(if (state.restoring) "Restore your sanctuary." else if (state.initialized) "Your sanctuary awaits." else "Make a place of your own.", p)
-            Text(if (state.restoring) "Enter the backup passphrase and your ${if (state.initialized) "current" else "new"} sanctuary password." else if (state.initialized) "Enter your password to continue." else "Choose a password of at least 12 characters. Without it, your writing cannot be recovered.",
+            Text(if (state.restoring) "Enter the backup passphrase and your ${if (state.initialized) "current" else "new"} sanctuary password." else if (state.importingMedia) "Unlock to copy the selected file into your encrypted sanctuary." else if (state.initialized) "Enter your password to continue." else "Choose a password of at least 12 characters. Without it, your writing cannot be recovered.",
                 color = p.muted, lineHeight = 23.sp, fontSize = 15.sp)
             Spacer(Modifier.height(28.dp))
             OutlinedTextField(password, { password = it }, Modifier.fillMaxWidth(), label = { Text("Password") },
@@ -140,7 +143,7 @@ private fun palette(theme: Environment) = when (theme) {
                 }
             }
             state.error?.let { Text(it, color = Color(0xFF9A3F48), fontSize = 14.sp) }
-            Action(if (state.busy) "Opening…" else if (state.restoring) "Restore backup" else if (state.initialized) "Enter" else "Create sanctuary", p,
+            Action(if (state.busy) "Opening…" else if (state.restoring) "Restore backup" else if (state.importingMedia) "Unlock and import" else if (state.initialized) "Enter" else "Create sanctuary", p,
                 enabled = !state.busy && password.isNotEmpty() && (state.initialized || (password.length >= 12 && password == confirmation)) &&
                     (!state.restoring || (backupPassword.isNotEmpty() && (!state.initialized || replace)))) {
                 authenticate(password.toCharArray(), if (state.restoring) backupPassword.toCharArray() else null, replace)
@@ -166,16 +169,18 @@ private fun palette(theme: Environment) = when (theme) {
     }
 }
 
-@Composable private fun Landscape(p: Palette, motion: Boolean, modifier: Modifier = Modifier) {
+@Composable private fun Landscape(p: Palette, motion: Boolean, modifier: Modifier = Modifier, artwork: Bitmap? = null) {
     val drift = if (motion && ValueAnimator.areAnimatorsEnabled()) rememberInfiniteTransition(label = "breathing environment").animateFloat(
         initialValue = -1f, targetValue = 1f, animationSpec = infiniteRepeatable(tween(36_000, easing = LinearEasing), RepeatMode.Reverse), label = "drift") else null
     Box(modifier.fillMaxSize().clipToBounds()) {
-        Image(painterResource(p.art), null, Modifier.matchParentSize().graphicsLayer {
+        val framed = Modifier.matchParentSize().graphicsLayer {
             val phase=drift?.value?:0f; scaleX=1.045f;scaleY=1.045f;translationX=phase*size.width*.018f;translationY=phase*size.height*.008f
-        },contentScale=ContentScale.Crop,alignment=Alignment.BottomCenter)
+        }
+        if(artwork == null) Image(painterResource(p.art), null, framed,contentScale=ContentScale.Crop,alignment=Alignment.BottomCenter)
+        else Image(artwork.asImageBitmap(), null, framed, contentScale = ContentScale.Crop)
         Canvas(Modifier.matchParentSize()) {
             val phase=drift?.value?:0f
-            drawRect(Brush.verticalGradient(listOf(p.paper.copy(alpha=.47f),p.paper.copy(alpha=.14f),Color.Transparent,p.ink.copy(alpha=.10f))))
+            drawRect(Brush.verticalGradient(listOf(p.paper.copy(alpha=if(artwork == null) .47f else .82f),p.paper.copy(alpha=.24f),Color.Transparent,p.ink.copy(alpha=.18f))))
             drawRect(Brush.radialGradient(listOf(p.paper.copy(alpha=.09f),Color.Transparent),center=Offset(size.width*(.1f+phase*.12f),size.height*.10f),radius=size.width*.8f))
         }
     }
@@ -187,12 +192,15 @@ private fun Modifier.reveal(progress: Float, start: Float, end: Float, enabled: 
 }
 
 @OptIn(ExperimentalSharedTransitionApi::class)
-@Composable private fun SanctuaryApp(state: JournalState, model: JournalModel, exportBackup: (CharArray) -> Unit, importBackup: () -> Unit) {
+@Composable private fun SanctuaryApp(state: JournalState, model: JournalModel, exportBackup: (CharArray) -> Unit, importBackup: () -> Unit, pickMedia: (MediaKind) -> Unit) {
     val p = palette(state.environment)
     val motion = state.motion && ValueAnimator.areAnimatorsEnabled()
     val entrance=remember{Animatable(0f)}
     LaunchedEffect(Unit){if(motion) entrance.animateTo(1f,tween(540,easing=FastOutSlowInEasing)) else entrance.snapTo(1f)}
     val privateEntries = state.entries.filter { it.deletedAt == null && !it.archived }
+    val custom = state.imports.firstOrNull { it.id == state.options.wallpaper }
+    val artwork by produceState<Bitmap?>(null, custom?.id) { value = custom?.let { model.mediaBitmap(it, 1100) } }
+    val drift = motion && state.options.graphics != "quiet"
     SharedTransitionLayout {
         AnimatedContent(targetState = state.route, transitionSpec = {
             if (!motion) EnterTransition.None togetherWith ExitTransition.None
@@ -203,7 +211,7 @@ private fun Modifier.reveal(progress: Float, start: Float, end: Float, enabled: 
                 when(route) {
                     Route.SANCTUARY -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                         Box(Modifier.fillMaxWidth().height(510.dp)) {
-                            Landscape(p, motion && state.route == Route.SANCTUARY)
+                            Landscape(p, drift && state.route == Route.SANCTUARY, artwork = artwork)
                             Column(Modifier.fillMaxSize().safeDrawingPadding().padding(start=25.dp,end=25.dp,top=12.dp,bottom=25.dp)) {
                                 Row(Modifier.fillMaxWidth().reveal(entrance.value,.05f,.60f,motion), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                                     Image(painterResource(R.drawable.qalam_calligraphy), "Qalam", Modifier.size(56.dp))
@@ -242,8 +250,15 @@ private fun Modifier.reveal(progress: Float, start: Float, end: Float, enabled: 
                         }
                     }
                     Route.EDITOR -> state.selected?.let { entry ->
-                        Editor(entry,state,p,model,Modifier.then(if(motion) Modifier.sharedBounds(rememberSharedContentState("entry-${entry.id}"),visible) else Modifier))
+                        Editor(entry,state,p,model,Modifier.then(if(motion) Modifier.sharedBounds(rememberSharedContentState("entry-${entry.id}"),visible) else Modifier),
+                            pickPhoto = { pickMedia(MediaKind.PHOTO) }) { id ->
+                            if(motion) Modifier.sharedBounds(rememberSharedContentState("photo-$id"),visible) else Modifier
+                        }
                     } ?: Box(Modifier.fillMaxSize())
+                    Route.IMAGE -> state.viewing?.let { image ->
+                        PrivateImageViewer(image, model, p.ink, p.paper,
+                            if(motion) Modifier.sharedBounds(rememberSharedContentState("photo-${image.id}"),visible) else Modifier)
+                    }
                     Route.MEMORIES -> Memories(state,p,model) { entry ->
                         EntryRow(entry,p,Modifier.then(if(motion) Modifier.sharedBounds(rememberSharedContentState("entry-${entry.id}"),visible) else Modifier)) { model.open(entry) }
                     }
@@ -253,12 +268,12 @@ private fun Modifier.reveal(progress: Float, start: Float, end: Float, enabled: 
                     Route.DAY -> DayScreen(state,p,model,if(motion) Modifier.sharedBounds(rememberSharedContentState("day-${state.calendarDay}"),visible) else Modifier) { entry ->
                         EntryRow(entry,p,if(motion) Modifier.sharedBounds(rememberSharedContentState("entry-${entry.id}"),visible) else Modifier){model.open(entry)}
                     }
-                    Route.SETTINGS -> Settings(state,p,model,exportBackup,importBackup) { env ->
+                    Route.SETTINGS -> Settings(state,p,model,exportBackup,importBackup,pickMedia) { env ->
                         if(motion) Modifier.sharedBounds(rememberSharedContentState("environment-$env"),visible) else Modifier
                     }
                     Route.ENVIRONMENT -> EnvironmentPreview(state,model,if(motion) Modifier.sharedBounds(rememberSharedContentState("environment-${state.preview}"),visible) else Modifier)
                     Route.SILENCE -> Box(Modifier.fillMaxSize()) {
-                        Landscape(p,motion)
+                        Landscape(p,drift,artwork = artwork)
                         TextButton(model::back,Modifier.safeDrawingPadding().padding(18.dp).align(Alignment.TopStart)){Text("‹ Return",color=p.ink)}
                         Text("Take your time.",Modifier.align(Alignment.Center).padding(28.dp),fontSize=34.sp,fontFamily=Literary,color=p.ink)
                     }
@@ -278,7 +293,8 @@ private fun Modifier.reveal(progress: Float, start: Float, end: Float, enabled: 
     }
 }
 
-@Composable private fun Editor(entry: Entry, state: JournalState, p: Palette, model: JournalModel, modifier: Modifier) {
+@Composable private fun Editor(entry: Entry, state: JournalState, p: Palette, model: JournalModel, modifier: Modifier,
+    pickPhoto: () -> Unit, photoModifier: @Composable (String) -> Modifier) {
     var focus by remember(entry.id) { mutableStateOf(false) }
     var delete by remember(entry.id) { mutableStateOf(false) }
     var details by remember(entry.id) { mutableStateOf(false) }
@@ -298,11 +314,12 @@ private fun Modifier.reveal(progress: Float, start: Float, end: Float, enabled: 
         OutlinedTextField(entry.title,{ model.change(entry.copy(title=it)) }, Modifier.fillMaxWidth(),
             textStyle=TextStyle(fontFamily=Literary,fontSize=30.sp,color=p.ink),placeholder={Text("Untitled",color=p.muted)}, singleLine=true)
         key(entry.id,state.editorEpoch) {
-            RichEditor(entry,p.ink,p.muted,p.accent,focus,Modifier.weight(1f).padding(top=12.dp)) { body, document ->
+            RichEditor(entry,p.ink,p.muted,p.accent,focus,Modifier.weight(1f).padding(top=12.dp), state.options) { body, document ->
                 model.change(entry.copy(body=body,document=document))
             }
         }
         if(!focus) {
+            AttachmentStrip(state.photos, model, p.accent, pickPhoto, photoModifier)
             Row(Modifier.fillMaxWidth(), horizontalArrangement=Arrangement.SpaceBetween, verticalAlignment=Alignment.CenterVertically) {
                 Text("${entry.body.trim().split(Regex("\\s+")).count{it.isNotBlank()}} words",color=p.muted,fontSize=12.sp)
                 TextButton({history=true}){Text("History",color=p.accent)}
@@ -425,7 +442,8 @@ private fun Modifier.reveal(progress: Float, start: Float, end: Float, enabled: 
     }
 }
 
-@Composable private fun Settings(state:JournalState,p:Palette,model:JournalModel,exportBackup:(CharArray)->Unit,importBackup:()->Unit,previewModifier:@Composable (Environment)->Modifier) {
+@Composable private fun Settings(state:JournalState,p:Palette,model:JournalModel,exportBackup:(CharArray)->Unit,importBackup:()->Unit,
+    pickMedia:(MediaKind)->Unit,previewModifier:@Composable (Environment)->Modifier) {
     var exportDialog by remember { mutableStateOf(false) }
     var passwordDialog by remember { mutableStateOf(false) }
     var passphrase by remember { mutableStateOf("") }
@@ -441,9 +459,10 @@ private fun Modifier.reveal(progress: Float, start: Float, end: Float, enabled: 
             }
         }
         Row(Modifier.fillMaxWidth().padding(vertical=20.dp),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){Text("Atmospheric movement",color=p.ink);Switch(state.motion,model::setMotion)}
+        PersonalControls(state, model, p.accent, p.muted, pickMedia)
         HorizontalDivider(color=p.muted.copy(alpha=.2f)); Spacer(Modifier.height(24.dp))
         Text("Portable sanctuary",fontFamily=Literary,fontSize=22.sp,color=p.ink)
-        Text("Safely transfer your existing text entries and appearance preferences using a separate backup passphrase.",color=p.muted,fontSize=14.sp,lineHeight=21.sp,modifier=Modifier.padding(vertical=8.dp))
+        Text("Transfer entries, revisions, attachments, imported artwork and sound, and preferences using a separate backup passphrase.",color=p.muted,fontSize=14.sp,lineHeight=21.sp,modifier=Modifier.padding(vertical=8.dp))
         state.notice?.let { Text(it,color=p.accent,fontSize=14.sp) }
         state.error?.let { Text(it,color=Color(0xFF9A3F48),fontSize=14.sp) }
         Action(if (state.busy) "Preparing…" else "Export encrypted backup",p,enabled=!state.busy,motion=state.motion){exportDialog=true}
