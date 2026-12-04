@@ -1,0 +1,352 @@
+package com.qalam.privatejournal
+
+import android.content.Context
+import android.os.Build
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.security.keystore.KeyPermanentlyInvalidatedException
+import android.util.Base64
+import androidx.room.*
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
+import kotlinx.coroutines.flow.Flow
+import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
+import java.security.KeyStore
+import java.security.SecureRandom
+import java.util.UUID
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.PBEKeySpec
+import javax.crypto.spec.SecretKeySpec
+
+@Entity(tableName = "entries", indices = [Index("journalDate"), Index("modifiedAt")])
+data class Entry(
+    @PrimaryKey val id: String,
+    val title: String = "",
+    val body: String = "",
+    val journalDate: String,
+    val createdAt: Long,
+    val modifiedAt: Long,
+    val favorite: Boolean = false,
+    val archived: Boolean = false,
+    val deletedAt: Long? = null,
+    val mood: String = "",
+    val tags: String = "",
+    @ColumnInfo(defaultValue = "''") val document: String = "",
+    val letterOpenDate: String? = null
+)
+
+@Entity(tableName="revisions",foreignKeys=[ForeignKey(entity=Entry::class,parentColumns=["id"],childColumns=["entryId"],onDelete=ForeignKey.CASCADE)],
+    indices=[Index("entryId"),Index("recordedAt")])
+data class Revision(@PrimaryKey val id:String,val entryId:String,val recordedAt:Long,val title:String,val body:String,
+    val document:String,val journalDate:String,val mood:String,val tags:String,val letterOpenDate:String?) {
+    companion object { fun of(entry:Entry)=Revision(UUID.randomUUID().toString(),entry.id,System.currentTimeMillis(),entry.title,entry.body,
+        entry.document,entry.journalDate,entry.mood,entry.tags,entry.letterOpenDate) }
+}
+
+@Dao
+interface Entries {
+    @Query("SELECT id,title,substr(body,1,240) AS body,journalDate,createdAt,modifiedAt,favorite,archived,deletedAt,mood,tags,'' AS document,letterOpenDate FROM entries ORDER BY journalDate DESC, modifiedAt DESC")
+    fun observe(): Flow<List<Entry>>
+    @Query("""
+        SELECT id,title,substr(body,1,240) AS body,journalDate,createdAt,modifiedAt,favorite,archived,deletedAt,mood,tags,'' AS document,letterOpenDate
+        FROM entries
+        WHERE (
+            (:mode = 'Trash' AND deletedAt IS NOT NULL) OR
+            (deletedAt IS NULL AND (
+                (:mode = 'Archived' AND archived = 1) OR
+                (archived = 0 AND (:mode = 'All' OR (:mode = 'Favorites' AND favorite = 1) OR
+                    (:mode = 'Photos' AND EXISTS (SELECT 1 FROM vault_media WHERE owner = entries.id))))
+            ))
+        ) AND (:query = '' OR instr(lower(title),lower(:query)) > 0 OR instr(lower(body),lower(:query)) > 0
+            OR instr(lower(tags),lower(:query)) > 0 OR instr(lower(mood),lower(:query)) > 0)
+        ORDER BY CASE WHEN :sort = 'Oldest' THEN journalDate END ASC,
+            CASE WHEN :sort = 'Edited' THEN modifiedAt END DESC, journalDate DESC, modifiedAt DESC, id ASC LIMIT :limit
+    """)
+    fun archive(query: String, mode: String, sort: String, limit: Int): Flow<List<Entry>>
+    @Query("UPDATE entries SET archived=:archived WHERE id=:id AND deletedAt IS NULL") suspend fun setArchived(id:String, archived:Boolean)
+    @Query("UPDATE entries SET deletedAt=NULL WHERE id=:id AND deletedAt IS NOT NULL") suspend fun restoreEntry(id:String)
+    @Upsert suspend fun put(entry: Entry)
+    @Query("SELECT * FROM entries WHERE id=:id") suspend fun find(id:String):Entry?
+    @Query("SELECT * FROM revisions WHERE entryId=:entryId ORDER BY recordedAt DESC") fun revisions(entryId:String):Flow<List<Revision>>
+    @Query("SELECT * FROM revisions ORDER BY recordedAt DESC") suspend fun snapshotRevisions():List<Revision>
+    @Query("SELECT MAX(recordedAt) FROM revisions WHERE entryId=:entryId") suspend fun latestRevision(entryId:String):Long?
+    @Insert suspend fun insertRevision(revision:Revision)
+    @Insert suspend fun insertRevisions(revisions:List<Revision>)
+    @Query("DELETE FROM revisions WHERE entryId=:entryId AND id NOT IN (SELECT id FROM revisions WHERE entryId=:entryId ORDER BY recordedAt DESC LIMIT :limit)") suspend fun trimRevisions(entryId:String, limit:Int)
+    @Transaction suspend fun save(entry:Entry, revisionLimit:Int = 50) {
+        val previous=find(entry.id)
+        if(previous!=null && (previous.body.length>=12||previous.title.isNotBlank()) && (previous.body!=entry.body || previous.document!=entry.document || previous.title!=entry.title)) {
+            val last=latestRevision(entry.id)
+            if(last==null || System.currentTimeMillis()-last>=120_000L){insertRevision(Revision.of(previous));trimRevisions(entry.id, revisionLimit)}
+        }
+        put(entry)
+    }
+    @Transaction suspend fun restoreRevision(current:Entry,revision:Revision, revisionLimit:Int = 50):Entry {
+        require(current.id==revision.entryId)
+        insertRevision(Revision.of(current));trimRevisions(current.id, revisionLimit)
+        val restored=current.copy(title=revision.title,body=revision.body,document=revision.document,journalDate=revision.journalDate,
+            mood=revision.mood,tags=revision.tags,letterOpenDate=revision.letterOpenDate,modifiedAt=System.currentTimeMillis())
+        put(restored);return restored
+    }
+    @Query("SELECT * FROM entries ORDER BY journalDate DESC, modifiedAt DESC")
+    suspend fun snapshot(): List<Entry>
+    @Query("SELECT COUNT(*) FROM entries") suspend fun countEntries():Int
+    @Query("SELECT COUNT(*) FROM revisions") suspend fun countRevisions():Int
+    @Query("SELECT * FROM entries WHERE id > :after ORDER BY id LIMIT 1") suspend fun nextEntry(after:String):Entry?
+    @Query("SELECT * FROM revisions WHERE id > :after ORDER BY id LIMIT 1") suspend fun nextRevision(after:String):Revision?
+    @Upsert suspend fun putAll(entries: List<Entry>)
+    @Query("DELETE FROM entries")
+    suspend fun clear()
+    @Transaction suspend fun replace(entries: List<Entry>, revisions:List<Revision> = emptyList()) { clear(); putAll(entries); insertRevisions(revisions) }
+    @Query("DELETE FROM entries WHERE id = :id AND deletedAt IS NOT NULL")
+    suspend fun purge(id: String)
+}
+
+@Database(entities = [Entry::class, Revision::class, VaultMedia::class, MediaChunk::class, VaultOptions::class], version = 5, exportSchema = false)
+abstract class JournalDatabase : RoomDatabase() {
+    abstract fun entries(): Entries
+    abstract fun media(): MediaDao
+}
+
+/** Password wraps a random database key; Android Keystore protects the envelope in addition.
+ * The database key is separate from the password and is never stored as plaintext.
+ */
+class Vault(private val context: Context, private val testNamespace: String? = null) {
+    private val suffix = testNamespace?.let { "-$it" } ?: ""
+    private val dbName = "journal$suffix.db"
+    private val keyAlias = "qalam-vault-envelope-v1$suffix"
+    private val biometricPrefix = "qalam-biometric-v1$suffix:"
+    private val metadata = context.getSharedPreferences("vault_metadata$suffix", Context.MODE_PRIVATE)
+    private val random = SecureRandom()
+    val initialized: Boolean get() = metadata.contains("envelope")
+    val biometricEnabled: Boolean get() = metadata.contains("biometric_alias") && metadata.contains("biometric_envelope")
+
+    fun create(password: CharArray): JournalDatabase {
+        check(!initialized) { "A sanctuary already exists" }
+        require(password.size >= 12) { "Use at least 12 characters" }
+        check(!context.getDatabasePath(dbName).exists()) { "Unrecognized vault; recovery required" }
+        val key = bytes(32)
+        val salt = bytes(16)
+        var database: JournalDatabase? = null
+        try {
+            val passwordKey = derive(password, salt)
+            val sealed = try { seal(passwordKey, key, PASSWORD_AAD) } finally { passwordKey.encoded?.fill(0) }
+            val envelope = seal(deviceKey(true), sealed, DEVICE_AAD)
+            // Persist recoverable key material before creating the new database. An interrupted
+            // first setup can resume with the same password, never by replacing an existing vault.
+            check(metadata.edit().putString("salt", encode(salt)).putString("envelope", encode(envelope))
+                .putBoolean("creating", true).commit())
+            database = database(key)
+            check(metadata.edit().remove("creating").commit())
+            return database
+        } catch (error: Throwable) {
+            database?.close()
+            throw error
+        } finally { key.fill(0); password.fill('\u0000') }
+    }
+
+    fun unlock(password: CharArray): JournalDatabase {
+        try {
+            val resumingSetup = metadata.getBoolean("creating", false)
+            check(context.getDatabasePath(dbName).exists() || resumingSetup) { "Vault files are missing" }
+            val key = passwordKey(password)
+            return try {
+                val db = database(key)
+                if (resumingSetup && !metadata.edit().remove("creating").commit()) {
+                    db.close()
+                    error("Could not complete vault setup")
+                }
+                db
+            } finally { key.fill(0) }
+        } finally { password.fill('\u0000') }
+    }
+
+    private fun passwordKey(password:CharArray):ByteArray {
+        val salt=decode(requireNotNull(metadata.getString("salt",null)))
+        val envelope=decode(requireNotNull(metadata.getString("envelope",null)))
+        val sealed=open(deviceKey(false),envelope,DEVICE_AAD)
+        return open(derive(password,salt),sealed,PASSWORD_AAD)
+    }
+
+    /** Rewrap the existing database key; the encrypted database itself remains unchanged. */
+    fun changePassword(current:CharArray,replacement:CharArray) {
+        try {
+            require(replacement.size>=12)
+            val key=passwordKey(current)
+            try {
+                val salt=bytes(16)
+                val sealed=seal(derive(replacement,salt),key,PASSWORD_AAD)
+                val envelope=seal(deviceKey(false),sealed,DEVICE_AAD)
+                val oldBiometric = metadata.getString("biometric_alias", null)
+                check(metadata.edit().putString("salt",encode(salt)).putString("envelope",encode(envelope))
+                    .remove("biometric_alias").remove("biometric_envelope").commit())
+                deleteBiometricKey(oldBiometric)
+            }finally{key.fill(0)}
+        }finally{current.fill('\u0000');replacement.fill('\u0000')}
+    }
+
+    internal class BiometricOperation(val alias: String, val cipher: Cipher, val enrollment: Boolean, val bytes: ByteArray)
+
+    internal fun prepareBiometricEnrollment(current: CharArray): BiometricOperation {
+        var key: ByteArray? = null
+        val alias = biometricPrefix + UUID.randomUUID()
+        try {
+            key = passwordKey(current)
+            val builder = KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                .setKeySize(256).setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).setUserAuthenticationRequired(true)
+                .setInvalidatedByBiometricEnrollment(true)
+            if (Build.VERSION.SDK_INT >= 30) builder.setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG)
+            else {
+                @Suppress("DEPRECATION")
+                builder.setUserAuthenticationValidityDurationSeconds(-1)
+            }
+            val deviceKey = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
+                init(builder.build()); generateKey()
+            }
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, deviceKey) }
+            return BiometricOperation(alias, cipher, true, key)
+        } catch (failure: Throwable) {
+            key?.fill(0); deleteBiometricKey(alias); throw failure
+        } finally { current.fill('\u0000') }
+    }
+
+    internal fun prepareBiometricUnlock(): BiometricOperation {
+        val alias = requireNotNull(metadata.getString("biometric_alias", null))
+        require(alias.startsWith(biometricPrefix))
+        val envelope = decode(requireNotNull(metadata.getString("biometric_envelope", null)))
+        require(envelope.size == 60)
+        try {
+            val secret = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.getKey(alias, null) as? SecretKey
+            if (secret == null) {
+                disableBiometric()
+                error("Biometric key unavailable")
+            }
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
+                init(Cipher.DECRYPT_MODE, secret, GCMParameterSpec(128, envelope.copyOfRange(0, 12)))
+            }
+            return BiometricOperation(alias, cipher, false, envelope)
+        } catch (invalidated: KeyPermanentlyInvalidatedException) {
+            disableBiometric()
+            throw invalidated
+        }
+    }
+
+    internal fun completeBiometric(operation: BiometricOperation, authorized: Cipher): JournalDatabase? {
+        require(authorized === operation.cipher)
+        authorized.updateAAD("qalam:biometric:1:${operation.alias}".toByteArray())
+        if (operation.enrollment) {
+            require(authorized.iv.size == 12)
+            val envelope = authorized.iv + authorized.doFinal(operation.bytes)
+            val previous = metadata.getString("biometric_alias", null)
+            check(metadata.edit().putString("biometric_alias", operation.alias).putString("biometric_envelope", encode(envelope)).commit())
+            if (previous != operation.alias) deleteBiometricKey(previous)
+            return null
+        }
+        check(context.getDatabasePath(dbName).isFile)
+        val key = authorized.doFinal(operation.bytes, 12, operation.bytes.size - 12)
+        return try { database(key) } finally { key.fill(0) }
+    }
+
+    internal fun discardBiometric(operation: BiometricOperation) {
+        operation.bytes.fill(0)
+        if (operation.enrollment && metadata.getString("biometric_alias", null) != operation.alias)
+            deleteBiometricKey(operation.alias)
+    }
+
+    fun disableBiometric() {
+        val alias = metadata.getString("biometric_alias", null)
+        check(metadata.edit().remove("biometric_alias").remove("biometric_envelope").commit())
+        deleteBiometricKey(alias)
+    }
+
+    private fun deleteBiometricKey(alias: String?) {
+        if (alias == null || !alias.startsWith(biometricPrefix)) return
+        runCatching { KeyStore.getInstance("AndroidKeyStore").apply { load(null); deleteEntry(alias) } }
+    }
+
+    private fun database(key: ByteArray): JournalDatabase {
+        System.loadLibrary("sqlcipher")
+        val db = Room.databaseBuilder(context, JournalDatabase::class.java, dbName)
+            .openHelperFactory(SupportOpenHelperFactory(key.copyOf()))
+            .addMigrations(object : Migration(1, 2) {
+                override fun migrate(db: SupportSQLiteDatabase) {
+                    db.execSQL("ALTER TABLE entries ADD COLUMN document TEXT NOT NULL DEFAULT ''")
+                }
+            },object : Migration(2,3) {
+                override fun migrate(db:SupportSQLiteDatabase) {
+                    db.execSQL("ALTER TABLE entries ADD COLUMN letterOpenDate TEXT")
+                    db.execSQL("CREATE TABLE IF NOT EXISTS revisions (id TEXT NOT NULL PRIMARY KEY, entryId TEXT NOT NULL, recordedAt INTEGER NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, document TEXT NOT NULL, journalDate TEXT NOT NULL, mood TEXT NOT NULL, tags TEXT NOT NULL, letterOpenDate TEXT, FOREIGN KEY(entryId) REFERENCES entries(id) ON UPDATE NO ACTION ON DELETE CASCADE)")
+                    db.execSQL("CREATE INDEX IF NOT EXISTS index_revisions_entryId ON revisions(entryId)")
+                    db.execSQL("CREATE INDEX IF NOT EXISTS index_revisions_recordedAt ON revisions(recordedAt)")
+                }
+            }, object : Migration(3, 4) {
+                override fun migrate(db:SupportSQLiteDatabase) {
+                    db.execSQL("CREATE TABLE vault_media (id TEXT NOT NULL PRIMARY KEY, owner TEXT, kind TEXT NOT NULL, mime TEXT NOT NULL, label TEXT NOT NULL, byteCount INTEGER NOT NULL, FOREIGN KEY(owner) REFERENCES entries(id) ON UPDATE NO ACTION ON DELETE CASCADE)")
+                    db.execSQL("CREATE INDEX index_vault_media_owner ON vault_media(owner)")
+                    db.execSQL("CREATE TABLE media_chunks (mediaId TEXT NOT NULL, chunkIndex INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY(mediaId, chunkIndex), FOREIGN KEY(mediaId) REFERENCES vault_media(id) ON UPDATE NO ACTION ON DELETE CASCADE)")
+                    db.execSQL("CREATE TABLE vault_options (id INTEGER NOT NULL PRIMARY KEY, environment TEXT NOT NULL, motion INTEGER NOT NULL, wallpaper TEXT, sound TEXT NOT NULL, volume INTEGER NOT NULL, graphics TEXT NOT NULL, writingSize INTEGER NOT NULL, writingSpacing INTEGER NOT NULL, writingFont TEXT NOT NULL)")
+                }
+            }, object : Migration(4, 5) {
+                override fun migrate(db:SupportSQLiteDatabase) {
+                    db.execSQL("ALTER TABLE vault_options ADD COLUMN motionLevel TEXT NOT NULL DEFAULT 'full'")
+                    db.execSQL("ALTER TABLE vault_options ADD COLUMN idleMinutes INTEGER NOT NULL DEFAULT 0")
+                    db.execSQL("ALTER TABLE vault_options ADD COLUMN onThisDay INTEGER NOT NULL DEFAULT 1")
+                    db.execSQL("ALTER TABLE vault_options ADD COLUMN revisionLimit INTEGER NOT NULL DEFAULT 50")
+                    db.execSQL("ALTER TABLE vault_options ADD COLUMN reminderDays INTEGER NOT NULL DEFAULT 0")
+                    db.execSQL("ALTER TABLE vault_options ADD COLUMN backupHistory TEXT NOT NULL DEFAULT ''")
+                }
+            })
+            .build()
+        try { db.openHelper.writableDatabase } catch (error: Throwable) { db.close(); throw error }
+        return db
+    }
+
+    private fun deviceKey(create: Boolean): SecretKey {
+        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (store.getKey(keyAlias, null) as? SecretKey)?.let { return it }
+        check(create) { "Device key unavailable; recovery required" }
+        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
+            init(KeyGenParameterSpec.Builder(keyAlias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                .setKeySize(256).setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
+            generateKey()
+        }
+    }
+
+    private fun derive(password: CharArray, salt: ByteArray): SecretKey {
+        val spec = PBEKeySpec(password, salt, 600_000, 256)
+        return try {
+            val key = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+            try { SecretKeySpec(key, "AES") } finally { key.fill(0) }
+        } finally { spec.clearPassword() }
+    }
+
+    private fun seal(key: SecretKey, message: ByteArray, aad: ByteArray): ByteArray {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key)
+        cipher.updateAAD(aad)
+        check(cipher.iv.size == 12)
+        return cipher.iv + cipher.doFinal(message)
+    }
+
+    private fun open(key: SecretKey, envelope: ByteArray, aad: ByteArray): ByteArray {
+        require(envelope.size >= 28)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, envelope.copyOfRange(0, 12)))
+        cipher.updateAAD(aad)
+        return cipher.doFinal(envelope, 12, envelope.size - 12)
+    }
+
+    private fun bytes(size: Int) = ByteArray(size).also(random::nextBytes)
+    private fun encode(bytes: ByteArray) = Base64.encodeToString(bytes, Base64.NO_WRAP)
+    private fun decode(value: String) = Base64.decode(value, Base64.NO_WRAP)
+    companion object {
+        private val PASSWORD_AAD = "qalam:password:1".toByteArray()
+        private val DEVICE_AAD = "qalam:device:1".toByteArray()
+    }
+}

@@ -1,0 +1,15 @@
+# Portable Qalam backups
+
+Current exports use container version 2. The archive is a logical snapshot, independent of the originating device and its Android Keystore. The reader remains compatible with version 1 text-only backups (legacy content schemas 1–3).
+
+The clear outer header comprises six bytes (`QALAM` and version byte 2) followed by a random 16-byte PBKDF2 salt. Version 2 fixes PBKDF2-HMAC-SHA256 at 600,000 iterations and derives a 256-bit input key. Tink AES-GCM-HKDF Streaming AEAD uses 64 KiB ciphertext segments and authenticates the clear outer header as associated data; its own authenticated stream framing follows. The last segment is authenticated and required. No entry titles, dates, file names or preferences appear in the outer header.
+
+The encrypted logical manifest declares the content schema and private preferences, followed by counted, stable-UUID-ordered entry, revision and media records. Entries carry dates, text, formatting ranges, tags, moods, favorite/archive/trash state, and future-letter metadata. Media includes ownership, length, validated kind and MIME, and streamed encrypted bytes. User artwork, imported sound, writing and graphics settings, and other vault preferences are also transferred. Device passwords, biometric material, local rate-limit state and Keystore aliases are excluded.
+
+- Content schema 1 contains the original streaming preference set. Schema 2 adds motion level, foreground idle lock, On This Day visibility, revision retention, backup reminder and recent verified export timestamps.
+- Export writes an encrypted staging file, not a plaintext medium or database copy. The document provider's saved bytes are re-read and compared using a streaming SHA-256 digest before the app reports verification.
+- Restore uses one SQLCipher Room transaction. Counts, lengths, strict UTF-8, UUIDs, dates, reference integrity, media headers, the logical end marker and authenticated stream EOF are checked before commit. Incorrect passphrases, interrupted input and storage failures cannot commit a partially replaced vault. It never extracts archive paths.
+- Limits: 1.5 GiB encrypted container, 1 GiB aggregate media, up to 24 MiB per image / 64 MiB per audio item, 5,000 media records, 100,000 entries/revisions each, 2 MiB per text field. Media is processed in at most 128 KiB database chunks, never all at once. Very large restores still require free space for the SQLite transaction and its journal.
+- A fresh restore establishes its own device password; a failed first restore may leave an empty sanctuary under the password just chosen. Restore can be retried with the original backup. Existing restore requires the current password and an explicit replacement acknowledgment.
+
+An Android 15 instrumentation run verified cross-vault migration of synthetic photos, artwork and preferences and preserved the destination on truncated or malformed terminal data. Real-device document-provider cancellation, low-storage behavior, and transfer between two physical devices still need hands-on verification.

@@ -1,0 +1,171 @@
+name: Android verification
+on:
+  push:
+    branches: [main, qalam-product-development]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      sign_release:
+        description: 'Sign a production APK using owner-controlled environment secrets'
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          # The action's older default includes Google's now-removed `tools` package.
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+          cache-read-only: false
+      - run: gradle --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease
+      - name: Verify offline manifest and 16 KB native packaging
+        run: |
+          apk=app/build/outputs/apk/debug/app-debug.apk
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump permissions "$apk" > app/build/reports/apk-permissions.txt
+          if grep -q 'android.permission.INTERNET' app/build/reports/apk-permissions.txt; then exit 1; fi
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 -v 4 "$apk" > app/build/reports/apk-zipalign.txt
+          python3 scripts/check_native_pages.py "$apk" > app/build/reports/apk-native-pages.txt
+      - name: Upload internal test APK
+        uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: Qalam-v0.2.0-dev-debug
+          path: app/build/outputs/apk/debug/*.apk
+      - name: Upload test and lint reports
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-verification-reports
+          path: app/build/reports/
+  instrumented:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+          cache-read-only: false
+      - name: Enable emulator acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          script: |
+            gradle --no-daemon :app:connectedDebugAndroidTest
+            test -n "$(find app/build/outputs/connected_android_test_additional_output -name '09-reverie.png' -print -quit)"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: instrumentation-results
+          path: app/build/reports/androidTests/
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: synthetic-visual-evidence
+          path: app/build/outputs/connected_android_test_additional_output/**/*
+          if-no-files-found: error
+  api29_smoke:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - name: Enable emulator acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 29
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          script: gradle --no-daemon :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.qalam.privatejournal.EntranceInstrumentedTest,com.qalam.privatejournal.VaultInstrumentedTest
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-10-smoke-results
+          path: app/build/reports/androidTests/
+  signed_release:
+    if: github.event_name == 'workflow_dispatch' && inputs.sign_release
+    needs: [verify, instrumented, api29_smoke]
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - name: Require approved release readiness
+        run: |
+          grep -Fx 'Status: APPROVED' docs/RELEASE_READINESS.md
+      - name: Build with owner-controlled signing key
+        env:
+          QALAM_KEYSTORE_BASE64: ${{ secrets.QALAM_KEYSTORE_BASE64 }}
+          QALAM_KEYSTORE_PASSWORD: ${{ secrets.QALAM_KEYSTORE_PASSWORD }}
+          QALAM_KEY_ALIAS: ${{ secrets.QALAM_KEY_ALIAS }}
+          QALAM_KEY_PASSWORD: ${{ secrets.QALAM_KEY_PASSWORD }}
+        run: |
+          test -n "$QALAM_KEYSTORE_BASE64"
+          test -n "$QALAM_KEYSTORE_PASSWORD"
+          test -n "$QALAM_KEY_ALIAS"
+          test -n "$QALAM_KEY_PASSWORD"
+          export QALAM_KEYSTORE_PATH="$RUNNER_TEMP/qalam-release.jks"
+          umask 077
+          trap 'rm -f "$QALAM_KEYSTORE_PATH"' EXIT
+          printf '%s' "$QALAM_KEYSTORE_BASE64" | base64 --decode > "$QALAM_KEYSTORE_PATH"
+          gradle --no-daemon :app:assembleRelease
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify app/build/outputs/apk/release/app-release.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Qalam-owner-signed-release
+          path: app/build/outputs/apk/release/app-release.apk
