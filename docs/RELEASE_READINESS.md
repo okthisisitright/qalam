@@ -8,7 +8,7 @@ Qalam 0.3.0-dev has a debug-signed APK for internal testing. The Android applica
 
 - The merged checkpoint at `6b62ae1` passed build, unit tests, lint, API 35 instrumentation and API 29 smoke checks. Its media tests exercised encrypted chunk storage, independent-vault backup, preference preservation and rollback. [Checkpoint CI](https://github.com/okthisisitright/qalam/actions/runs/47267183144)
 - The continuation has a pinned Gradle wrapper and a shrunk release build. Scripted checks inspect both APK manifests and confirm aligned ZIP entries and ELF program segments for the 64-bit native libraries. The debug APK is published in Actions. [Build verification and APK](https://github.com/okthisisitright/qalam/actions/runs/47309069095)
-- The current API 29 and API 35 emulator jobs passed. The API 35 workflow exercised Android's document picker, a clean app sandbox, and a fresh authentication identity. The shrunk unsigned build is 25.1 MB. [Android verification](https://github.com/okthisisitright/qalam/actions/runs/47309069095)
+- The `47081bb` API 29 and API 35 emulator jobs passed, including a document-picker transfer into a clean app sandbox with a new device password. A subsequent run exposed a database shutdown race during export. The fix passed the local and hosted build checks and its emulator rerun was still in progress at handoff. The shrunk unsigned build is 25.1 MB. [Current Android verification](https://github.com/okthisisitright/qalam/actions/runs/47355399680)
 - [Verification report](TEST_REPORT.md) records the executed scenarios and available visual evidence. [Owner access and recovery](OWNER_GUIDE.md) covers installation and migration.
 
 ## Open production gates

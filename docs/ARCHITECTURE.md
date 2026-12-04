@@ -14,7 +14,7 @@ Qalam is a Kotlin Android app with Compose screens, an Android `EditText` for IM
 | `RichEditor` | Native selection and IME, versioned spans, undo/redo and writing preferences |
 | `StreamingBackup` | Authenticated portable snapshots, versioned record codec and transactionally staged restore |
 
-Every cold launch starts at the decoy. Only the model can establish a database session. Lock drops all private Compose state immediately, cancels authentication and rendering work, and queues database closure behind accepted writes. No private navigation stack is restored from Android activity state. File-picker handoffs require a fresh unlock for operations that read or write private data.
+Every cold launch starts at the decoy. Only the model can establish a database session. Lock drops all private Compose state immediately and cancels authentication and rendering work. Database closure waits for accepted writes and cancelled Room readers, including media observers and archive queries. No private navigation stack is restored from Android activity state. File-picker handoffs require a fresh unlock for operations that read or write private data.
 
 Journal dates are ISO local calendar dates and remain independent of timestamp offsets. Entries and attachments use UUIDs. The editor writes on a short debounce with a maximum interval during continuous typing, and flushes accepted edits on navigation and lock. Writes and closure can finish if activity destruction clears the ViewModel. When storage rejects a write, the editor retains it for retry while unlocked.
 
