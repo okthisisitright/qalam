@@ -172,6 +172,9 @@ class VisualEvidenceTest {
         compose.onNodeWithText("Enter",substring=false).performScrollTo().performClick()
         compose.waitUntil(30_000) { compose.onAllNodesWithText("A synthetic afternoon", substring=false).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("Memories",substring=false).performClick()
+        compose.waitUntil(15_000) {
+            compose.onAllNodesWithText("A synthetic afternoon", substring = false).fetchSemanticsNodes().isNotEmpty()
+        }
         compose.onNodeWithText("A synthetic afternoon",substring=false).performClick()
         compose.waitUntil(15_000) { compose.onAllNodesWithText("Focus", substring=false).fetchSemanticsNodes().isNotEmpty() }
         compose.activityRule.scenario.onActivity { activity ->

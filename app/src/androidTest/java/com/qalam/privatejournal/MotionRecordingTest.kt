@@ -105,7 +105,9 @@ class MotionRecordingTest {
     private fun mark(phase: String) = android.util.Log.i("QalamMotion", "${SystemClock.elapsedRealtime()} $phase")
     private fun pause() = SystemClock.sleep(650)
     private fun await(label: String) = waitFor(label) { matches(it, label) }
-    private fun click(label: String) = actionable(await(label))
+    private fun click(label: String) = actionable(waitFor(label) { node ->
+        matches(node, label) && generateSequence(node) { it.parent }.any { it.isEnabled && it.isClickable }
+    })
     private fun matches(node: AccessibilityNodeInfo, label: String): Boolean =
         node.text?.toString() == label || node.contentDescription?.toString() == label
 
