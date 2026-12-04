@@ -2,24 +2,24 @@
 
 Status: NO-GO
 
-Qalam has installable development builds. Keep irreplaceable journal data out of test builds until the device and recovery checks below pass. The original product specification remains the acceptance baseline.
+Qalam 0.3.0-dev has a debug-signed APK for internal testing. The Android application ID remains `com.qalam.privatejournal`. See [PR #2](https://github.com/okthisisitright/qalam/pull/2) and [Android verification](https://github.com/okthisisitright/qalam/actions/runs/47309069095).
 
-## Verified checkpoints
+## Verified build and inherited evidence
 
-- Build, lint and JVM tests passed in runs `47190830477`, `47191289814` and `47192707518`.
-- The API 35 emulator ran two entrance/lifecycle tests in `47191289814` and three tests in `47192707518`, including encrypted SQLCipher storage, incorrect-password rejection and independent-identity vault restoration. The latter run reported all three completed with zero failures.
-- The first APK artifacts are debug-signed. A debug APK generated on one ephemeral runner may not be upgrade-compatible with another runner's debug signing key. Do not uninstall an app with real journal data to work around a signing mismatch.
-- Run `47194689226` failed before compiling the latest art-focused source because Maven Central returned HTTP 429 for normal build dependencies. CI cache writes and same-ref concurrency have been configured to reduce repeated dependency downloads.
-- Run [47262546144](https://github.com/okthisisitright/qalam/actions/runs/47262546144) passed Gradle verification and Android 15 instrumentation for encrypted image storage, cross-vault streaming restoration of media/preferences, damaged-archive rollback, and cascading removal of private image chunks.
+- The merged checkpoint at `6b62ae1` passed build, unit tests, lint, API 35 instrumentation and API 29 smoke checks. Its media tests exercised encrypted chunk storage, independent-vault backup, preference preservation and rollback. [Checkpoint CI](https://github.com/okthisisitright/qalam/actions/runs/47267183144)
+- The continuation has a pinned Gradle wrapper and a shrunk release build. Scripted checks inspect both APK manifests and confirm aligned ZIP entries and ELF program segments for the 64-bit native libraries. The debug APK is published in Actions. [Build verification and APK](https://github.com/okthisisitright/qalam/actions/runs/47309069095)
+- The current API 29 and API 35 emulator jobs passed. The API 35 workflow exercised Android's document picker, a clean app sandbox, and a fresh authentication identity. The shrunk unsigned build is 25.1 MB. [Android verification](https://github.com/okthisisitright/qalam/actions/runs/47309069095)
+- [Verification report](TEST_REPORT.md) records the executed scenarios and available visual evidence. [Owner access and recovery](OWNER_GUIDE.md) covers installation and migration.
 
-## Release gates still open
+## Open production gates
 
-- Inspect the collected runtime screenshots and record forward/reverse/interrupted motion on a physical device. Verify TalkBack, font scaling, Urdu/Arabic keyboard behavior and contrast at multiple screen widths.
-- Test biometric enrollment, cancellation, key invalidation after enrollment changes, and password fallback on physical devices. Emulator compilation is not biometric verification.
-- Run a real two-installation Android document-picker backup/restore, cancellation and low-storage tests. Automated vault-level streaming/rollback tests do not substitute for cross-device provider testing.
-- Measure startup, long-document editing, archive smoothness, and power use on representative hardware. Review interrupted autosave, process death, migrations and the threat model, including Keystore recovery.
-- Verify on a 16 KB physical device. CI checks native ELF and ZIP alignment, but does not certify all device behavior. The owner must supply stable production signing material.
+- On physical devices, verify biometric enrollment and invalidation, TalkBack and scaled text, Arabic and Urdu input, visibility in recent apps, and 16 KB runtime behavior.
+- Capture and review interrupted transitions, gestures, image and environment changes, and reduced-motion behavior across screen sizes. Measure release-like startup, scrolling and power use on representative phones.
+- Exercise file-picker cancellation, low device storage, sudden process termination, and backup migration across physical devices. Synthetic emulator evidence covers an independent local sandbox and controlled corruption cases.
+- Provision owner-controlled signing and confirm update behavior with the release identity on an Android device.
 
-## Signing preparation
+## Production signing
 
-The manually dispatched `signed_release` job is designed to use the protected `production` GitHub environment. It requires the owner to configure `QALAM_KEYSTORE_BASE64`, `QALAM_KEYSTORE_PASSWORD`, `QALAM_KEY_ALIAS` and `QALAM_KEY_PASSWORD` as secrets. No signing credentials were created or committed. Signing remains gated on an explicitly approved release-readiness record and successful verify/instrumented jobs. Change `Status` to `APPROVED` only after every outstanding production gate has verifiable evidence.
+The manually dispatched `signed_release` job requires successful build and emulator jobs and an approved readiness record. The owner must create and protect the `production` GitHub environment, then provision `QALAM_KEYSTORE_BASE64`, `QALAM_KEYSTORE_PASSWORD`, `QALAM_KEY_ALIAS` and `QALAM_KEY_PASSWORD` as environment secrets. Keep at least one independent copy of the signing key. Change the status above to `APPROVED` after the outstanding release gates have evidence.
+
+CI debug signing identities can differ across runners. Keep an independent portable backup before switching builds on a device holding synthetic journal data.

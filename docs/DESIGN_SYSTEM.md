@@ -26,3 +26,5 @@ The continuing work applied the typography-audit and interface-design skills to 
 - **Color roles.** Material controls inherit the environment's paper, ink, accent, outline and selected-surface roles. The hero headline sits over a muted paper panel to preserve contrast above imported artwork.
 - **Writing layout.** The editor retains the native caret and selection when focus mode changes. Entry details and the attachment strip yield space to the keyboard. Paragraph alignment follows the writing direction.
 - **Reference mapping.** The Reflect samples inform the low-chrome list and editorial contrast. The greener samples inform the pale paper and muted foliage. The pastel references inform Reverie's dusk palette. The supplied emblem is reserved for the empty archive and the original calligraphy remains the private brand mark.
+
+The computed contrast ratios for ink, secondary ink and action accent against opaque paper are 10.88:1, 5.53:1 and 6.30:1 in Evergreen, and 9.21:1, 5.37:1 and 5.10:1 in Reverie. These token checks do not cover text over a photograph, every disabled state or system font-scale behavior.
