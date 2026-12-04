@@ -70,7 +70,7 @@ class PortableTransferInstrumentedTest {
         compose.onNodeWithText("Backup passphrase").performScrollTo().performTextInput(PASSPHRASE)
         compose.onNodeWithText("Restore backup", substring = false).performScrollTo().performClick()
         await("Backup restored.")
-        compose.onNodeWithText("Memories").performScrollTo().performClick()
+        compose.onNodeWithText("Memories").performClick()
         await(TITLE)
         compose.onNodeWithText(TITLE).assertIsDisplayed()
     }

@@ -125,7 +125,14 @@ class VisualEvidenceTest {
         capture("06-calendar", "Today")
         val today = java.time.LocalDate.now()
         val dateLabel = today.format(java.time.format.DateTimeFormatter.ofPattern("EEEE, d MMMM yyyy"))
-        compose.onNodeWithContentDescription("$dateLabel, 1 entry").performScrollTo().performClick()
+        val writtenDate = "$dateLabel, 1 entry"
+        compose.waitUntil(15_000) {
+            compose.onAllNodesWithContentDescription(writtenDate).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithContentDescription(writtenDate).performScrollTo().performClick()
+        compose.waitUntil(15_000) {
+            compose.onAllNodesWithText("‹ Calendar", substring = false).fetchSemanticsNodes().isNotEmpty()
+        }
         capture("06b-calendar-day", "Continue writing")
         compose.onNodeWithText("‹ Calendar").performClick()
         compose.onNodeWithText("Journal", substring = false).performClick()
