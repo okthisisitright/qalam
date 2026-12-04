@@ -1,8 +1,10 @@
 package com.qalam.privatejournal
 
 import android.content.Context
+import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.util.Base64
 import androidx.room.*
 import androidx.room.migration.Migration
@@ -99,9 +101,11 @@ class Vault(private val context: Context, private val testNamespace: String? = n
     private val suffix = testNamespace?.let { "-$it" } ?: ""
     private val dbName = "journal$suffix.db"
     private val keyAlias = "qalam-vault-envelope-v1$suffix"
+    private val biometricPrefix = "qalam-biometric-v1$suffix:"
     private val metadata = context.getSharedPreferences("vault_metadata$suffix", Context.MODE_PRIVATE)
     private val random = SecureRandom()
     val initialized: Boolean get() = metadata.contains("envelope")
+    val biometricEnabled: Boolean get() = metadata.contains("biometric_alias") && metadata.contains("biometric_envelope")
 
     fun create(password: CharArray): JournalDatabase {
         check(!initialized) { "A sanctuary already exists" }
@@ -114,8 +118,12 @@ class Vault(private val context: Context, private val testNamespace: String? = n
             val passwordKey = derive(password, salt)
             val sealed = try { seal(passwordKey, key, PASSWORD_AAD) } finally { passwordKey.encoded?.fill(0) }
             val envelope = seal(deviceKey(true), sealed, DEVICE_AAD)
+            // Persist recoverable key material before creating the new database. An interrupted
+            // first setup can resume with the same password, never by replacing an existing vault.
+            check(metadata.edit().putString("salt", encode(salt)).putString("envelope", encode(envelope))
+                .putBoolean("creating", true).commit())
             database = database(key)
-            check(metadata.edit().putString("salt", encode(salt)).putString("envelope", encode(envelope)).commit())
+            check(metadata.edit().remove("creating").commit())
             return database
         } catch (error: Throwable) {
             database?.close()
@@ -125,9 +133,17 @@ class Vault(private val context: Context, private val testNamespace: String? = n
 
     fun unlock(password: CharArray): JournalDatabase {
         try {
-            check(context.getDatabasePath(dbName).exists()) { "Vault files are missing" }
+            val resumingSetup = metadata.getBoolean("creating", false)
+            check(context.getDatabasePath(dbName).exists() || resumingSetup) { "Vault files are missing" }
             val key = passwordKey(password)
-            return try { database(key) } finally { key.fill(0) }
+            return try {
+                val db = database(key)
+                if (resumingSetup && !metadata.edit().remove("creating").commit()) {
+                    db.close()
+                    error("Could not complete vault setup")
+                }
+                db
+            } finally { key.fill(0) }
         } finally { password.fill('\u0000') }
     }
 
@@ -147,9 +163,92 @@ class Vault(private val context: Context, private val testNamespace: String? = n
                 val salt=bytes(16)
                 val sealed=seal(derive(replacement,salt),key,PASSWORD_AAD)
                 val envelope=seal(deviceKey(false),sealed,DEVICE_AAD)
-                check(metadata.edit().putString("salt",encode(salt)).putString("envelope",encode(envelope)).commit())
+                val oldBiometric = metadata.getString("biometric_alias", null)
+                check(metadata.edit().putString("salt",encode(salt)).putString("envelope",encode(envelope))
+                    .remove("biometric_alias").remove("biometric_envelope").commit())
+                deleteBiometricKey(oldBiometric)
             }finally{key.fill(0)}
         }finally{current.fill('\u0000');replacement.fill('\u0000')}
+    }
+
+    internal class BiometricOperation(val alias: String, val cipher: Cipher, val enrollment: Boolean, val bytes: ByteArray)
+
+    internal fun prepareBiometricEnrollment(current: CharArray): BiometricOperation {
+        var key: ByteArray? = null
+        val alias = biometricPrefix + UUID.randomUUID()
+        try {
+            key = passwordKey(current)
+            val builder = KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                .setKeySize(256).setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).setUserAuthenticationRequired(true)
+                .setInvalidatedByBiometricEnrollment(true)
+            if (Build.VERSION.SDK_INT >= 30) builder.setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG)
+            else {
+                @Suppress("DEPRECATION")
+                builder.setUserAuthenticationValidityDurationSeconds(-1)
+            }
+            val deviceKey = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
+                init(builder.build()); generateKey()
+            }
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, deviceKey) }
+            return BiometricOperation(alias, cipher, true, key)
+        } catch (failure: Throwable) {
+            key?.fill(0); deleteBiometricKey(alias); throw failure
+        } finally { current.fill('\u0000') }
+    }
+
+    internal fun prepareBiometricUnlock(): BiometricOperation {
+        val alias = requireNotNull(metadata.getString("biometric_alias", null))
+        require(alias.startsWith(biometricPrefix))
+        val envelope = decode(requireNotNull(metadata.getString("biometric_envelope", null)))
+        require(envelope.size == 60)
+        try {
+            val secret = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.getKey(alias, null) as? SecretKey
+            if (secret == null) {
+                disableBiometric()
+                error("Biometric key unavailable")
+            }
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
+                init(Cipher.DECRYPT_MODE, secret, GCMParameterSpec(128, envelope.copyOfRange(0, 12)))
+            }
+            return BiometricOperation(alias, cipher, false, envelope)
+        } catch (invalidated: KeyPermanentlyInvalidatedException) {
+            disableBiometric()
+            throw invalidated
+        }
+    }
+
+    internal fun completeBiometric(operation: BiometricOperation, authorized: Cipher): JournalDatabase? {
+        require(authorized === operation.cipher)
+        authorized.updateAAD("qalam:biometric:1:${operation.alias}".toByteArray())
+        if (operation.enrollment) {
+            require(authorized.iv.size == 12)
+            val envelope = authorized.iv + authorized.doFinal(operation.bytes)
+            val previous = metadata.getString("biometric_alias", null)
+            check(metadata.edit().putString("biometric_alias", operation.alias).putString("biometric_envelope", encode(envelope)).commit())
+            if (previous != operation.alias) deleteBiometricKey(previous)
+            return null
+        }
+        check(context.getDatabasePath(dbName).isFile)
+        val key = authorized.doFinal(operation.bytes, 12, operation.bytes.size - 12)
+        return try { database(key) } finally { key.fill(0) }
+    }
+
+    internal fun discardBiometric(operation: BiometricOperation) {
+        operation.bytes.fill(0)
+        if (operation.enrollment && metadata.getString("biometric_alias", null) != operation.alias)
+            deleteBiometricKey(operation.alias)
+    }
+
+    fun disableBiometric() {
+        val alias = metadata.getString("biometric_alias", null)
+        check(metadata.edit().remove("biometric_alias").remove("biometric_envelope").commit())
+        deleteBiometricKey(alias)
+    }
+
+    private fun deleteBiometricKey(alias: String?) {
+        if (alias == null || !alias.startsWith(biometricPrefix)) return
+        runCatching { KeyStore.getInstance("AndroidKeyStore").apply { load(null); deleteEntry(alias) } }
     }
 
     private fun database(key: ByteArray): JournalDatabase {

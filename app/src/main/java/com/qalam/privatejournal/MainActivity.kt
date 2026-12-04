@@ -4,12 +4,15 @@ import android.os.Bundle
 import android.animation.ValueAnimator
 import android.graphics.Bitmap
 import android.view.WindowManager
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
+import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
@@ -44,13 +47,17 @@ import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
     private val model: JournalModel by viewModels()
+    private var prompt: BiometricPrompt? = null
+    private lateinit var audio: AmbientPlayer
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        audio = AmbientPlayer(this, model)
         setContent {
             val state by model.state.collectAsStateWithLifecycle()
+            LaunchedEffect(state.route, state.options.sound, state.options.volume, state.imports) { audio.update(state) }
             val exportPicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream"), model::writeExport)
             val importPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument(), model::selectBackup)
             val mediaPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument(), model::selectMedia)
@@ -63,13 +70,42 @@ class MainActivity : ComponentActivity() {
                 BackHandler(state.route != Route.DEMO) { model.back() }
                 when (state.route) {
                     Route.DEMO -> Demo(model::activate)
-                    Route.AUTH -> Authentication(state, model::authenticate, model::lock, importBackup)
-                    else -> SanctuaryApp(state, model, exportBackup, importBackup, pickMedia)
+                    Route.AUTH -> Authentication(state, model::authenticate, model::lock, importBackup, { useBiometric(null) }, model::chooseInitialEnvironment)
+                    else -> SanctuaryApp(state, model, exportBackup, importBackup, pickMedia, ::useBiometric)
                 }
             }
         }
     }
-    override fun onPause() { model.lock(); super.onPause() }
+    private fun useBiometric(password: CharArray?) {
+        val authenticators = BiometricManager.Authenticators.BIOMETRIC_STRONG
+        if (BiometricManager.from(this).canAuthenticate(authenticators) != BiometricManager.BIOMETRIC_SUCCESS) {
+            password?.fill('\u0000')
+            model.report("No strong biometric is available. Check your Android enrollment or use your password.")
+            return
+        }
+        model.beginBiometric(password) { cipher, enrollment ->
+            prompt = BiometricPrompt(this, ContextCompat.getMainExecutor(this), object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    prompt = null
+                    model.finishBiometric(result.cryptoObject?.cipher)
+                }
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                    prompt = null
+                    val quiet = errorCode in setOf(BiometricPrompt.ERROR_NEGATIVE_BUTTON, BiometricPrompt.ERROR_USER_CANCELED, BiometricPrompt.ERROR_CANCELED)
+                    model.cancelBiometric(if (quiet) null else "Biometric verification unavailable. Use your password.", cipher)
+                }
+            })
+            val info = BiometricPrompt.PromptInfo.Builder()
+                .setTitle(if (enrollment) "Enable biometric unlock" else "Unlock your sanctuary")
+                .setAllowedAuthenticators(authenticators)
+                .setNegativeButtonText(if (enrollment) "Cancel" else "Use password")
+                .setConfirmationRequired(true)
+                .build()
+            prompt?.authenticate(info, BiometricPrompt.CryptoObject(cipher))
+        }
+    }
+    override fun onPause() { audio.stop(); model.lock(); prompt?.cancelAuthentication(); prompt = null; super.onPause() }
+    override fun onDestroy() { audio.stop(); super.onDestroy() }
 }
 
 private val Literary = FontFamily(Font(R.font.literata))
@@ -108,7 +144,8 @@ private fun palette(theme: Environment) = when (theme) {
     }
 }
 
-@Composable private fun Authentication(state: JournalState, authenticate: (CharArray, CharArray?, Boolean) -> Unit, back: () -> Unit, importBackup: () -> Unit) {
+@Composable private fun Authentication(state: JournalState, authenticate: (CharArray, CharArray?, Boolean) -> Unit, back: () -> Unit,
+    importBackup: () -> Unit, unlockBiometric: () -> Unit, chooseEnvironment: (Environment) -> Unit) {
     var password by remember { mutableStateOf("") }
     var confirmation by remember { mutableStateOf("") }
     var show by remember { mutableStateOf(false) }
@@ -133,6 +170,14 @@ private fun palette(theme: Environment) = when (theme) {
                 label = { Text("Confirm password") }, singleLine = true,
                 visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), enabled = !state.busy)
             TextButton(onClick = { show = !show }) { Text(if (show) "Hide password" else "Show password", color = p.accent) }
+            if (!state.initialized && !state.restoring) {
+                Text("First environment", color = p.muted, fontSize = 13.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Environment.entries.forEach { env ->
+                        FilterChip(state.environment == env, { chooseEnvironment(env) }, { Text(env.name.lowercase().replaceFirstChar(Char::uppercaseChar)) }, enabled = !state.busy)
+                    }
+                }
+            }
             if (state.restoring) {
                 OutlinedTextField(backupPassword, { backupPassword = it }, Modifier.fillMaxWidth(),
                     label = { Text("Backup passphrase") }, singleLine = true,
@@ -150,6 +195,8 @@ private fun palette(theme: Environment) = when (theme) {
                 password = ""; confirmation = ""; backupPassword = ""
             }
             if (!state.initialized && !state.restoring) TextButton(onClick = importBackup, enabled = !state.busy) { Text("Restore existing sanctuary", color = p.accent) }
+            if (state.biometricEnabled && !state.restoring && !state.importingMedia)
+                TextButton(onClick = unlockBiometric, enabled = !state.busy) { Text("Unlock with biometrics", color = p.accent) }
         }
     }
 }
@@ -192,7 +239,8 @@ private fun Modifier.reveal(progress: Float, start: Float, end: Float, enabled: 
 }
 
 @OptIn(ExperimentalSharedTransitionApi::class)
-@Composable private fun SanctuaryApp(state: JournalState, model: JournalModel, exportBackup: (CharArray) -> Unit, importBackup: () -> Unit, pickMedia: (MediaKind) -> Unit) {
+@Composable private fun SanctuaryApp(state: JournalState, model: JournalModel, exportBackup: (CharArray) -> Unit, importBackup: () -> Unit,
+    pickMedia: (MediaKind) -> Unit, enrollBiometric: (CharArray) -> Unit) {
     val p = palette(state.environment)
     val motion = state.motion && ValueAnimator.areAnimatorsEnabled()
     val entrance=remember{Animatable(0f)}
@@ -268,7 +316,7 @@ private fun Modifier.reveal(progress: Float, start: Float, end: Float, enabled: 
                     Route.DAY -> DayScreen(state,p,model,if(motion) Modifier.sharedBounds(rememberSharedContentState("day-${state.calendarDay}"),visible) else Modifier) { entry ->
                         EntryRow(entry,p,if(motion) Modifier.sharedBounds(rememberSharedContentState("entry-${entry.id}"),visible) else Modifier){model.open(entry)}
                     }
-                    Route.SETTINGS -> Settings(state,p,model,exportBackup,importBackup,pickMedia) { env ->
+                    Route.SETTINGS -> Settings(state,p,model,exportBackup,importBackup,pickMedia,enrollBiometric) { env ->
                         if(motion) Modifier.sharedBounds(rememberSharedContentState("environment-$env"),visible) else Modifier
                     }
                     Route.ENVIRONMENT -> EnvironmentPreview(state,model,if(motion) Modifier.sharedBounds(rememberSharedContentState("environment-${state.preview}"),visible) else Modifier)
@@ -443,9 +491,10 @@ private fun Modifier.reveal(progress: Float, start: Float, end: Float, enabled: 
 }
 
 @Composable private fun Settings(state:JournalState,p:Palette,model:JournalModel,exportBackup:(CharArray)->Unit,importBackup:()->Unit,
-    pickMedia:(MediaKind)->Unit,previewModifier:@Composable (Environment)->Modifier) {
+    pickMedia:(MediaKind)->Unit,enrollBiometric:(CharArray)->Unit,previewModifier:@Composable (Environment)->Modifier) {
     var exportDialog by remember { mutableStateOf(false) }
     var passwordDialog by remember { mutableStateOf(false) }
+    var biometricDialog by remember { mutableStateOf(false) }
     var passphrase by remember { mutableStateOf("") }
     var confirmation by remember { mutableStateOf("") }
     Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(horizontal=25.dp)){
@@ -470,9 +519,11 @@ private fun Modifier.reveal(progress: Float, start: Float, end: Float, enabled: 
         HorizontalDivider(color=p.muted.copy(alpha=.2f));Spacer(Modifier.height(24.dp))
         Text("Privacy",fontFamily=Literary,fontSize=22.sp,color=p.ink)
         TextButton(onClick={passwordDialog=true},enabled=!state.busy){Text("Change sanctuary password",color=p.accent)}
+        if (state.biometricEnabled) TextButton(model::disableBiometric, enabled = !state.busy) { Text("Disable biometric unlock", color = p.accent) }
+        else TextButton({biometricDialog=true}, enabled = !state.busy) { Text("Enable biometric unlock", color = p.accent) }
         Text("Automatically locks whenever you leave the application.",color=p.muted,fontSize=13.sp,lineHeight=19.sp)
         Spacer(Modifier.height(20.dp))
-        Text("Development build",color=p.muted,fontSize=12.sp)
+        Text("Qalam · ${BuildConfig.VERSION_NAME}",color=p.muted,fontSize=12.sp)
         Text("Do not use for irreplaceable writing until portable backup and security verification are complete.",color=p.muted,lineHeight=21.sp)
         Spacer(Modifier.height(20.dp));Action("Lock sanctuary",p,motion=state.motion,onClick=model::lock)
     }
@@ -490,5 +541,16 @@ private fun Modifier.reveal(progress: Float, start: Float, end: Float, enabled: 
             OutlinedTextField(next,{next=it},label={Text("New password")},singleLine=true,visualTransformation=PasswordVisualTransformation(),keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password))
             OutlinedTextField(repeat,{repeat=it},label={Text("Confirm new password")},singleLine=true,visualTransformation=PasswordVisualTransformation(),keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password))
         }},confirmButton={TextButton(onClick={model.changePassword(current.toCharArray(),next.toCharArray());current="";next="";repeat="";passwordDialog=false},enabled=current.isNotBlank()&&next.length>=12&&next==repeat){Text("Change password")}},dismissButton={TextButton({passwordDialog=false}){Text("Cancel")}})
+    }
+    if (biometricDialog) {
+        var current by remember { mutableStateOf("") }
+        AlertDialog(onDismissRequest = { biometricDialog = false }, title = { Text("Biometric unlock") },
+            text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("This device's enrolled biometrics can unlock the journal. Your password is still required for recovery and exports.")
+                OutlinedTextField(current, { current = it }, label = { Text("Current password") }, singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
+            } },
+            confirmButton = { TextButton({ val password = current.toCharArray(); current = ""; biometricDialog = false; enrollBiometric(password) }, enabled = current.isNotEmpty()) { Text("Continue") } },
+            dismissButton = { TextButton({ biometricDialog = false }) { Text("Cancel") } })
     }
 }

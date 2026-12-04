@@ -95,6 +95,22 @@ internal fun PersonalControls(state: JournalState, model: JournalModel, accent: 
     }
     PreferenceSlider("Text size",options.writingSize,14..30) { value -> model.configure { it.copy(writingSize=value) } }
     PreferenceSlider("Line spacing",options.writingSpacing,110..200) { value -> model.configure { it.copy(writingSpacing=value) } }
+    HorizontalDivider(Modifier.padding(vertical = 14.dp))
+    Text("Ambient sound", fontSize = 20.sp)
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        listOf("off" to "Off", "rain" to "Rain", "wind" to "Wind").forEach { (key, label) ->
+            FilterChip(options.sound == key, {model.configure { it.copy(sound = key) }}, { Text(label) })
+        }
+    }
+    Text("Optional and offline. Stops when you lock or leave Qalam.", color = muted, fontSize = 13.sp)
+    TextButton({ pick(MediaKind.AUDIO) }, enabled = !state.busy) { Text("Import ambient audio", color = accent) }
+    state.imports.filter { it.kind == MediaKind.AUDIO.name }.forEachIndexed { index, media ->
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            TextButton({ model.configure { it.copy(sound = media.id) } }) { Text("Recording ${index + 1}${if (options.sound == media.id) " · active" else ""}", color=accent) }
+            if(options.sound != media.id) TextButton({model.removeMedia(media)}) { Text("Remove", color=muted) }
+        }
+    }
+    PreferenceSlider("Volume", options.volume, 0..100) { value -> model.configure { it.copy(volume=value) } }
 }
 
 @Composable

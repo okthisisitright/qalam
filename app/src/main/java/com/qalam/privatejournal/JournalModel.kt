@@ -15,6 +15,7 @@ import java.time.LocalDate
 import java.io.File
 import java.io.InputStream
 import java.security.MessageDigest
+import javax.crypto.Cipher
 import java.util.UUID
 
 enum class Route { DEMO, AUTH, SANCTUARY, EDITOR, MEMORIES, CALENDAR, DAY, SETTINGS, ENVIRONMENT, SILENCE, IMAGE }
@@ -40,7 +41,8 @@ data class JournalState(
     val photos: List<VaultMedia> = emptyList(),
     val imports: List<VaultMedia> = emptyList(),
     val viewing: VaultMedia? = null,
-    val importingMedia: Boolean = false
+    val importingMedia: Boolean = false,
+    val biometricEnabled: Boolean = false
 )
 
 class JournalModel(application: Application) : AndroidViewModel(application) {
@@ -68,6 +70,9 @@ class JournalModel(application: Application) : AndroidViewModel(application) {
     private var pickerRequest: MediaRequest? = null
     private var pendingMedia: Pair<MediaRequest, Uri>? = null
     private var backupNotice: String? = null
+    private var authTask: Job? = null
+    private var exportTask: Job? = null
+    private var biometric: Vault.BiometricOperation? = null
     private val resolver get() = getApplication<Application>().contentResolver
 
     init {
@@ -80,7 +85,13 @@ class JournalModel(application: Application) : AndroidViewModel(application) {
 
     fun activate() {
         if (_state.value.route == Route.DEMO && entrance.tap())
-            _state.value = JournalState(route = Route.AUTH, initialized = vault.initialized)
+            _state.value = JournalState(route = Route.AUTH, initialized = vault.initialized, biometricEnabled = vault.biometricEnabled)
+    }
+
+    fun chooseInitialEnvironment(environment: Environment) {
+        val current = _state.value
+        if (current.route == Route.AUTH && !current.initialized && !current.busy)
+            _state.value = current.copy(environment = environment, options = current.options.copy(environment = environment.name))
     }
 
     fun authenticate(password: CharArray, backupPassword: CharArray? = null, confirmedReplacement: Boolean = false) {
@@ -96,17 +107,18 @@ class JournalModel(application: Application) : AndroidViewModel(application) {
         val epoch = session
         val backup = pendingRestore
         val mediaRequest = pendingMedia
-        viewModelScope.launch {
+        authTask = viewModelScope.launch {
+            var owned: JournalDatabase? = null
             try {
                 require(!current.restoring || !current.initialized || confirmedReplacement)
                 if (epoch != session || _state.value.route != Route.AUTH) return@launch
                 val opened = access.withLock {
                     withContext(Dispatchers.IO) {
-                        val db = if (vault.initialized) vault.unlock(password) else vault.create(password)
-                        try {
+                        val creating = !vault.initialized
+                        val db = (if (!creating) vault.unlock(password) else vault.create(password)).also { owned = it }
                             val options = if (current.restoring) {
                                 requireNotNull(resolver.openInputStream(requireNotNull(backup))).use { StreamingBackup.restore(db, it, requireNotNull(backupPassword)) }
-                            } else loadOptions(db)
+                            } else if(creating) current.options.also { db.media().setOptions(it) } else loadOptions(db)
                             if (mediaRequest == null) OpenVault(db, options)
                             else {
                                 val (request, uri) = mediaRequest
@@ -119,18 +131,18 @@ class JournalModel(application: Application) : AndroidViewModel(application) {
                                 if (updated != options) db.media().setOptions(updated)
                                 OpenVault(db, updated, request.entry?.let { db.entries().find(it) })
                             }
-                        } catch (error: Throwable) { db.close(); throw error }
                     }
                 }
                 if (epoch != session || _state.value.route != Route.AUTH) {
-                    withContext(Dispatchers.IO) { opened.db.close() }
                     return@launch
                 }
                 if (current.restoring) backupNotice = "Backup restored."
                 pendingRestore = null
                 pendingMedia = null
                 enter(opened, epoch)
+                owned = null
                 if (mediaRequest != null && opened.entry == null) navigate(Route.SETTINGS)
+            } catch (cancel: CancellationException) { throw cancel
             } catch (_: Exception) {
                 if (epoch != session) return@launch
                 recordFailure()
@@ -140,7 +152,10 @@ class JournalModel(application: Application) : AndroidViewModel(application) {
                         current.importingMedia -> "Import failed. Check your password, the file format, and available space."
                         else -> "Unable to open the sanctuary. Check your password and try again."
                     })
-            } finally { password.fill('\u0000'); backupPassword?.fill('\u0000') }
+            } finally {
+                password.fill('\u0000'); backupPassword?.fill('\u0000')
+                owned?.let { db -> withContext(NonCancellable + Dispatchers.IO) { db.close() } }
+            }
         }
     }
 
@@ -157,7 +172,7 @@ class JournalModel(application: Application) : AndroidViewModel(application) {
         failures = 0; retryAfter = 0; retries.edit().clear().apply()
         _state.value = JournalState(route = Route.SANCTUARY, initialized = true,
             environment = Environment.valueOf(opened.options.environment), motion = opened.options.motion,
-            notice = backupNotice, options = opened.options)
+            notice = backupNotice, options = opened.options, biometricEnabled = vault.biometricEnabled)
         observer = viewModelScope.launch {
             db.entries().observe().collect { rows ->
                 if (session == epoch && database === db) _state.value = _state.value.copy(entries = rows)
@@ -174,6 +189,10 @@ class JournalModel(application: Application) : AndroidViewModel(application) {
     fun lock() {
         flushBuffered()
         session++
+        authTask?.cancel(); authTask = null
+        exportTask?.cancel(); exportTask = null
+        biometric?.let { op -> viewModelScope.launch(Dispatchers.IO) { vault.discardBiometric(op) } }
+        biometric = null
         entrance.reset()
         pendingRestore = null
         pendingMedia = null
@@ -370,13 +389,98 @@ class JournalModel(application: Application) : AndroidViewModel(application) {
         return access.withLock { withContext(Dispatchers.IO) { runCatching { MediaStore.preview(db.media(), media, target) }.getOrNull() } }
     }
 
-    internal fun mediaSource(media: VaultMedia): MediaInput? = database?.let { MediaInput(it.media(), media) }
+    internal fun mediaSource(media: VaultMedia): (() -> MediaInput)? = database?.media()?.let { dao -> { MediaInput(dao, media) } }
 
     private fun recordFailure(){
         failures=(failures+1).coerceAtMost(6)
         val delay=1_000L shl failures
         retryAfter=SystemClock.elapsedRealtime()+delay
         retries.edit().putInt("failures",failures).putLong("retry_until",System.currentTimeMillis()+delay).apply()
+    }
+
+    fun beginBiometric(currentPassword: CharArray?, showPrompt: (Cipher, Boolean) -> Unit) {
+        val current = _state.value
+        val enrollment = currentPassword != null
+        val allowed = if (enrollment) database != null && current.route == Route.SETTINGS
+            else database == null && current.route == Route.AUTH && current.biometricEnabled && !current.restoring && !current.importingMedia
+        if (!allowed || current.busy || SystemClock.elapsedRealtime() < retryAfter) {
+            currentPassword?.fill('\u0000')
+            if (allowed && !current.busy) _state.value = current.copy(error = "Please wait before trying again.")
+            return
+        }
+        val epoch = session
+        _state.value = current.copy(busy = true, error = null)
+        authTask = viewModelScope.launch {
+            var prepared: Vault.BiometricOperation? = null
+            try {
+                val op = access.withLock {
+                    withContext(Dispatchers.IO) {
+                        (if (currentPassword != null) vault.prepareBiometricEnrollment(currentPassword) else vault.prepareBiometricUnlock())
+                            .also { prepared = it }
+                    }
+                }
+                if (epoch != session) return@launch
+                biometric = op
+                showPrompt(op.cipher, enrollment)
+                prepared = null
+            } catch (cancel: CancellationException) { throw cancel
+            } catch (_: Exception) {
+                if (epoch != session) return@launch
+                biometric = null
+                if (enrollment) recordFailure()
+                _state.value = _state.value.copy(busy = false, biometricEnabled = vault.biometricEnabled,
+                    error = if(enrollment) "Could not enable biometrics. Check your password and device enrollment." else "Biometric unlock is unavailable. Use your password.")
+            } finally {
+                currentPassword?.fill('\u0000')
+                prepared?.let { op -> withContext(NonCancellable + Dispatchers.IO) { vault.discardBiometric(op) } }
+            }
+        }
+    }
+
+    fun finishBiometric(cipher: Cipher?) {
+        val op = biometric ?: return
+        if (cipher == null || cipher !== op.cipher) { cancelBiometric("Biometric verification did not finish."); return }
+        biometric = null
+        val epoch = session
+        authTask = viewModelScope.launch {
+            var owned: JournalDatabase? = null
+            try {
+                val opened = access.withLock { withContext(Dispatchers.IO) {
+                    vault.completeBiometric(op, cipher)?.let { db -> owned = db; OpenVault(db, loadOptions(db)) }
+                } }
+                if (epoch != session) return@launch
+                if (opened != null) { enter(opened, epoch); owned = null }
+                else _state.value = _state.value.copy(busy = false, biometricEnabled = true, notice = "Biometric unlock enabled on this device.")
+            } catch (cancel: CancellationException) { throw cancel
+            } catch (_: Exception) {
+                if (epoch == session) _state.value = _state.value.copy(busy = false, biometricEnabled = vault.biometricEnabled, error = "Biometric unlock is unavailable. Use your password.")
+            } finally {
+                withContext(NonCancellable + Dispatchers.IO) { owned?.close(); vault.discardBiometric(op) }
+            }
+        }
+    }
+
+    fun cancelBiometric(message: String? = null, expected: Cipher? = null) {
+        val op = biometric ?: return
+        if (expected != null && op.cipher !== expected) return
+        biometric = null
+        viewModelScope.launch(Dispatchers.IO) { vault.discardBiometric(op) }
+        _state.value = _state.value.copy(busy = false, error = message)
+    }
+
+    fun disableBiometric() {
+        if (database == null || _state.value.busy) return
+        val epoch = session
+        viewModelScope.launch {
+            try {
+                access.withLock { withContext(Dispatchers.IO) { vault.disableBiometric() } }
+                if (epoch == session) _state.value = _state.value.copy(biometricEnabled = false, notice = "Biometric unlock disabled.")
+            } catch (_: Exception) { if (epoch == session) _state.value = _state.value.copy(error = "Could not disable biometrics.") }
+        }
+    }
+
+    fun report(message: String) {
+        if (_state.value.route != Route.DEMO) _state.value = _state.value.copy(error = message)
     }
 
     fun changePassword(current:CharArray,replacement:CharArray) {
@@ -391,7 +495,7 @@ class JournalModel(application: Application) : AndroidViewModel(application) {
             try{
                 access.withLock{withContext(Dispatchers.IO){vault.changePassword(current,replacement)}}
                 failures=0;retryAfter=0;retries.edit().clear().apply()
-                if(epoch==session)_state.value=_state.value.copy(busy=false,notice="Password changed.")
+                if(epoch==session)_state.value=_state.value.copy(busy=false,biometricEnabled=false,notice="Password changed. Enroll biometrics again if desired.")
             }catch(_:Exception){
                 recordFailure()
                 if(epoch==session)_state.value=_state.value.copy(busy=false,error="Could not change password. Check the current password.")
@@ -406,7 +510,7 @@ class JournalModel(application: Application) : AndroidViewModel(application) {
         val appearance = _state.value
         if (appearance.busy) { passphrase.fill('\u0000'); return }
         _state.value = appearance.copy(busy = true, error = null)
-        viewModelScope.launch {
+        exportTask = viewModelScope.launch {
             var staged: File? = null
             try {
                 access.withLock {
@@ -422,6 +526,7 @@ class JournalModel(application: Application) : AndroidViewModel(application) {
                 staged = null
                 _state.value = _state.value.copy(busy = false)
                 ready()
+            } catch (cancel: CancellationException) { throw cancel
             } catch (_: Exception) {
                 if (epoch == session) _state.value = _state.value.copy(busy = false, error = "Could not create backup. Check its size and available storage.")
             } finally { staged?.delete(); passphrase.fill('\u0000') }

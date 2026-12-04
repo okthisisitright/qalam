@@ -13,7 +13,7 @@ permissions:
   contents: read
 concurrency:
   group: android-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 jobs:
   verify:
     runs-on: ubuntu-latest
@@ -33,11 +33,18 @@ jobs:
           gradle-version: '8.11.1'
           cache-read-only: false
       - run: gradle --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease
+      - name: Verify offline manifest and 16 KB native packaging
+        run: |
+          apk=app/build/outputs/apk/debug/app-debug.apk
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump permissions "$apk" > app/build/reports/apk-permissions.txt
+          if grep -q 'android.permission.INTERNET' app/build/reports/apk-permissions.txt; then exit 1; fi
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 -v 4 "$apk" > app/build/reports/apk-zipalign.txt
+          python3 scripts/check_native_pages.py "$apk" > app/build/reports/apk-native-pages.txt
       - name: Upload internal test APK
         uses: actions/upload-artifact@v4
         if: success()
         with:
-          name: Qalam-v0.1.0-dev-debug
+          name: Qalam-v0.2.0-dev-debug
           path: app/build/outputs/apk/debug/*.apk
       - name: Upload test and lint reports
         uses: actions/upload-artifact@v4
@@ -75,8 +82,7 @@ jobs:
           disable-animations: true
           script: |
             gradle --no-daemon :app:connectedDebugAndroidTest
-            mkdir -p qa-evidence
-            for image in $(adb shell run-as com.qalam.privatejournal ls files/qalam-evidence | tr -d '\r'); do adb exec-out run-as com.qalam.privatejournal cat "files/qalam-evidence/$image" > "qa-evidence/$image"; done
+            test -n "$(find app/build/outputs/connected_android_test_additional_output -name '09-reverie.png' -print -quit)"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -86,7 +92,8 @@ jobs:
         if: always()
         with:
           name: synthetic-visual-evidence
-          path: qa-evidence/
+          path: app/build/outputs/connected_android_test_additional_output/**/*.png
+          if-no-files-found: error
   signed_release:
     if: github.event_name == 'workflow_dispatch' && inputs.sign_release
     needs: [verify, instrumented]

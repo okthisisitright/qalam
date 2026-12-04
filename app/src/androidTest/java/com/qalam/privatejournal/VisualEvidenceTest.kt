@@ -18,13 +18,14 @@ class VisualEvidenceTest {
 
     private fun capture(name:String) {
         val instrumentation=InstrumentationRegistry.getInstrumentation()
-        val directory=File(instrumentation.targetContext.filesDir,"qalam-evidence").apply{mkdirs()}
+        val directory=(InstrumentationRegistry.getArguments().getString("additionalTestOutputDir")?.let(::File)
+            ?: File(instrumentation.targetContext.filesDir, "qalam-evidence")).apply { mkdirs() }
         compose.activityRule.scenario.onActivity { it.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE) }
         try {
             instrumentation.waitForIdleSync()
             compose.waitForIdle()
             val screen=requireNotNull(instrumentation.uiAutomation.takeScreenshot())
-            File(directory,"$name.png").outputStream().use{ screen.compress(Bitmap.CompressFormat.PNG,100,it) }
+            File(directory,"$name.png").outputStream().use{ check(screen.compress(Bitmap.CompressFormat.PNG,100,it)) }
             screen.recycle()
         } finally {
             compose.activityRule.scenario.onActivity { it.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE) }
