@@ -1,17 +1,19 @@
 package com.qalam.privatejournal
 
 import android.graphics.Rect
-import android.os.Bundle
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
+import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
+import java.util.UUID
+import kotlinx.coroutines.runBlocking
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -24,20 +26,18 @@ class MotionRecordingTest {
 
     @Test fun captureNativeMotion() {
         assumeTrue(InstrumentationRegistry.getArguments().getString("qalamProfile") == "record")
+        val password = "synthetic performance password"
+        seedVault(password)
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-            scenario.onActivity { it.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE) }
+            scenario.onActivity {
+                it.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                val model = ViewModelProvider(it)[JournalModel::class.java]
+                repeat(8) { model.activate() }
+                model.authenticate(password.toCharArray(), null, false)
+            }
             try {
                 mark("unlock")
-                val entrance = Rect().also { await("build 0.1.0").getBoundsInScreen(it) }
-                repeat(8) {
-                    touch(entrance)
-                    SystemClock.sleep(50)
-                }
-                await("Create sanctuary")
-                val password = "synthetic performance password"
-                fillPasswordFields(password, 2)
-                click("Create sanctuary")
-                await("Begin writing")
+                await("Continue writing")
                 pause()
 
                 mark("rapid tabs")
@@ -60,7 +60,7 @@ class MotionRecordingTest {
                 actionable(waitFor("current calendar date") { it.contentDescription?.toString()?.startsWith(date) == true })
                 await("‹ Calendar")
                 pause()
-                click("Write for this day")
+                click("Continue writing")
                 await("Focus")
                 pause()
 
@@ -70,26 +70,11 @@ class MotionRecordingTest {
                 touch(requireNotNull(locations["Memories"]))
                 await("Search your journal")
                 pause()
-                click("Gratitude")
+                click("A small gratitude")
                 await("Focus")
                 pause()
 
                 mark("photo expansion")
-                click("Add photo")
-                val downloads = waitFor("Downloads or document roots", documents = true) {
-                    it.text?.toString() == "Downloads" ||
-                        it.contentDescription?.toString() in setOf("Show roots", "Show navigation drawer")
-                }
-                if (downloads.text?.toString() != "Downloads") {
-                    actionable(downloads)
-                    actionable(waitFor("Downloads", documents = true) { it.text?.toString() == "Downloads" })
-                }
-                actionable(waitFor("synthetic photo", documents = true) { it.text?.toString() == "qalam-synthetic-art.webp" })
-                await("Unlock and import")
-                fillPasswordFields(password, 1)
-                click("Unlock and import")
-                await("Focus")
-                pause()
                 click("Journal photo")
                 await("‹ Entry")
                 pause()
@@ -135,30 +120,25 @@ class MotionRecordingTest {
         }
     }
 
-    private fun fillPasswordFields(password: String, count: Int) {
-        val deadline = SystemClock.elapsedRealtime() + 6_000
-        var editors = listOf<AccessibilityNodeInfo>()
-        while (SystemClock.elapsedRealtime() < deadline) {
-            editors = ui.rootInActiveWindow.walk().filter { it.isVisibleToUser && it.isEditable && it.isPassword }
-                .sortedBy { Rect().also(it::getBoundsInScreen).top }.toList()
-            if (editors.size >= count) break
-            SystemClock.sleep(60)
-        }
-        check(editors.size >= count) { "Expected $count password fields, found ${editors.size}." }
-        for (editor in editors.take(count)) {
-            check(editor.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
-                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, password)
-            }))
+    private fun seedVault(password: String) = runBlocking {
+        val context = instrumentation.targetContext
+        val vault = Vault(context)
+        val now = System.currentTimeMillis()
+        val entry = Entry(UUID.randomUUID().toString(), "A small gratitude", "The afternoon light on the water.",
+            LocalDate.now().toString(), now, now, kind = GRATITUDE)
+        vault.create(password.toCharArray()).useDatabase { database ->
+            database.entries().put(entry)
+            context.resources.openRawResource(R.drawable.reverie_art).use {
+                MediaStore.import(database, MediaKind.PHOTO, entry.id, it)
+            }
         }
     }
 
-    private fun waitFor(label: String, documents: Boolean = false, match: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo {
+    private fun waitFor(label: String, match: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo {
         val deadline = SystemClock.elapsedRealtime() + 12_000
         while (SystemClock.elapsedRealtime() < deadline) {
             val root = ui.rootInActiveWindow
-            if (root?.packageName?.toString()?.endsWith("documentsui") == documents) {
-                root.walk().firstOrNull { it.isVisibleToUser && match(it) }?.let { return it }
-            }
+            root.walk().firstOrNull { it.isVisibleToUser && match(it) }?.let { return it }
             SystemClock.sleep(60)
         }
         val visible = ui.rootInActiveWindow.walk().filter { it.isVisibleToUser }.mapNotNull {

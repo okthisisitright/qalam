@@ -36,8 +36,6 @@ if ! run_profile measure; then
     exit 1
 fi
 adb logcat -d -s QalamProfile:I > "$report/frame-times.txt"
-adb push app/src/main/res/drawable-nodpi/reverie_art.webp /sdcard/Download/qalam-synthetic-art.webp
-adb shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Download/qalam-synthetic-art.webp
 adb shell rm -f "$recording"
 adb shell cat /proc/uptime > "$report/recording-start.txt"
 adb shell screenrecord --time-limit 70 --bit-rate 4500000 "$recording" &
