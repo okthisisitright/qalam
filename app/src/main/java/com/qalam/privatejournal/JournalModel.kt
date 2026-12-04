@@ -122,6 +122,15 @@ class JournalModel(application: Application) : AndroidViewModel(application) {
                 val opened = access.withLock {
                     withContext(Dispatchers.IO) {
                         val creating = !vault.initialized
+                        if (creating && current.restoring) {
+                            val (db, options) = vault.restoreFresh(password) { target ->
+                                requireNotNull(resolver.openInputStream(requireNotNull(backup))).use {
+                                    StreamingBackup.restore(target, it, requireNotNull(backupPassword))
+                                }
+                            }
+                            owned = db
+                            return@withContext OpenVault(db, options)
+                        }
                         val db = (if (!creating) vault.unlock(password) else vault.create(password)).also { owned = it }
                             val options = if (current.restoring) {
                                 requireNotNull(resolver.openInputStream(requireNotNull(backup))).use { StreamingBackup.restore(db, it, requireNotNull(backupPassword)) }

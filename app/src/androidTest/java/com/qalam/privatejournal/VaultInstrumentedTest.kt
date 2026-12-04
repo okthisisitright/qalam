@@ -2,16 +2,77 @@ package com.qalam.privatejournal
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import androidx.room.Room
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.security.KeyStore
+import java.security.SecureRandom
 import java.io.DataInputStream
 import java.util.UUID
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.PBEKeySpec
+import javax.crypto.spec.SecretKeySpec
+import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
 
 @RunWith(AndroidJUnit4::class)
 class VaultInstrumentedTest {
+    @Test fun legacyPasswordEnvelopeUnlocksAndRotates() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val namespace = "test-${UUID.randomUUID()}"
+        val alias = "qalam-vault-envelope-v1-$namespace"
+        val password = "legacy synthetic device password"
+        val replacement = "rotated synthetic device password"
+        val prefs = context.getSharedPreferences("vault_metadata-$namespace", 0)
+        val entry = Entry(UUID.randomUUID().toString(), "Legacy text", "Still readable.", "2024-02-29", 1, 2)
+        val random = SecureRandom()
+        val vaultKey = ByteArray(32).also(random::nextBytes)
+        val salt = ByteArray(16).also(random::nextBytes)
+        fun seal(key: SecretKey, bytes: ByteArray, domain: String): ByteArray =
+            Cipher.getInstance("AES/GCM/NoPadding").run {
+                init(Cipher.ENCRYPT_MODE, key)
+                updateAAD(domain.toByteArray())
+                iv + doFinal(bytes)
+            }
+        try {
+            val spec = PBEKeySpec(password.toCharArray(), salt, 600_000, 256)
+            val derived = try { SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded }
+            finally { spec.clearPassword() }
+            val inner = try { seal(SecretKeySpec(derived, "AES"), vaultKey, "qalam:password:1") }
+            finally { derived.fill(0) }
+            val deviceKey = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
+                init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .setKeySize(256).build())
+                generateKey()
+            }
+            val envelope = seal(deviceKey, inner, "qalam:device:1")
+            assertTrue(prefs.edit().putString("envelope", Base64.encodeToString(envelope, Base64.NO_WRAP))
+                .putString("salt", Base64.encodeToString(salt, Base64.NO_WRAP)).commit())
+            System.loadLibrary("sqlcipher")
+            Room.databaseBuilder(context, JournalDatabase::class.java, "journal-$namespace.db")
+                .openHelperFactory(SupportOpenHelperFactory(vaultKey.copyOf())).build().useDatabase { it.entries().put(entry) }
+
+            val vault = Vault(context, namespace)
+            vault.unlock(password.toCharArray()).useDatabase { assertEquals(entry, it.entries().find(entry.id)) }
+            vault.changePassword(password.toCharArray(), replacement.toCharArray())
+            assertEquals(2, prefs.getInt("kdf_version", 0))
+            vault.unlock(replacement.toCharArray()).useDatabase { assertEquals(entry, it.entries().find(entry.id)) }
+        } finally {
+            vaultKey.fill(0)
+            context.deleteDatabase("journal-$namespace.db")
+            context.deleteSharedPreferences("vault_metadata-$namespace")
+            KeyStore.getInstance("AndroidKeyStore").apply { load(null); deleteEntry(alias) }
+        }
+    }
+
     @Test fun schemaFiveMigratesWithoutReplacingExistingEntries() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val namespace = "test-${UUID.randomUUID()}"
@@ -19,14 +80,14 @@ class VaultInstrumentedTest {
         val password = "synthetic migration password"
         val entry = Entry(UUID.randomUUID().toString(), "Existing entry", "Keep these words.", "2024-02-29", 1, 2)
         try {
-            vault.create(password.toCharArray()).use { db ->
+            vault.create(password.toCharArray()).useDatabase { db ->
                 db.entries().put(entry)
                 db.openHelper.writableDatabase.apply {
                     execSQL("ALTER TABLE entries DROP COLUMN coverPhotoId")
                     version = 5
                 }
             }
-            vault.unlock(password.toCharArray()).use { db ->
+            vault.unlock(password.toCharArray()).useDatabase { db ->
                 assertEquals(entry, db.entries().find(entry.id))
                 assertEquals(6, db.openHelper.writableDatabase.version)
                 assertFalse(db.entries().hasInvalidCovers())
@@ -70,3 +131,6 @@ class VaultInstrumentedTest {
         }
     }
 }
+
+internal inline fun <T> JournalDatabase.useDatabase(block: (JournalDatabase) -> T): T =
+    try { block(this) } finally { close() }

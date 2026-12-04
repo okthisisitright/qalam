@@ -15,6 +15,8 @@ import org.bouncycastle.crypto.generators.Argon2BytesGenerator
 import org.bouncycastle.crypto.params.Argon2Parameters
 import java.security.KeyStore
 import java.security.SecureRandom
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.UUID
 import javax.crypto.Cipher
 import javax.crypto.AEADBadTagException
@@ -24,6 +26,8 @@ import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 @Entity(tableName = "entries", indices = [Index("journalDate"), Index("modifiedAt")])
 data class Entry(
@@ -156,6 +160,7 @@ internal class IncorrectPassword : Exception()
 class Vault(private val context: Context, private val testNamespace: String? = null) {
     private val suffix = testNamespace?.let { "-$it" } ?: ""
     private val dbName = "journal$suffix.db"
+    private val stagingName = "journal$suffix.pending-restore.db"
     private val keyAlias = "qalam-vault-envelope-v1$suffix"
     private val biometricPrefix = "qalam-biometric-v1$suffix:"
     private val metadata = context.getSharedPreferences("vault_metadata$suffix", Context.MODE_PRIVATE)
@@ -189,17 +194,65 @@ class Vault(private val context: Context, private val testNamespace: String? = n
     fun unlock(password: CharArray): JournalDatabase {
         try {
             val resumingSetup = metadata.getBoolean("creating", false)
-            check(context.getDatabasePath(dbName).exists() || resumingSetup) { "Vault files are missing" }
             val key = passwordKey(password)
             return try {
-                val db = database(key)
-                if (resumingSetup && !metadata.edit().remove("creating").commit()) {
-                    db.close()
-                    error("Could not complete vault setup")
-                }
-                db
+                if (metadata.getBoolean("promote_restore", false)) promoteRestore()
+                check(context.getDatabasePath(dbName).exists() || resumingSetup) { "Vault files are missing" }
+                openInitializedDatabase(key)
             } finally { key.fill(0) }
         } finally { password.fill('\u0000') }
+    }
+
+    /**
+     * Publish a new device identity only after the backup validates. The pending marker makes
+     * the final rename recoverable if the process ends between the metadata commit and file move.
+     */
+    internal suspend fun restoreFresh(
+        password: CharArray,
+        readBackup: suspend (JournalDatabase) -> VaultOptions
+    ): Pair<JournalDatabase, VaultOptions> {
+        val key = bytes(32)
+        var committed = false
+        try {
+            require(password.size >= 12)
+            check(!initialized && !context.getDatabasePath(dbName).exists())
+            context.deleteDatabase(stagingName)
+            val salt = bytes(16)
+            val sealed = seal(derive(password, salt, ARGON2ID), key, PASSWORD_AAD)
+            val stagingDatabase = database(key, stagingName, staging = true)
+            val options = try { readBackup(stagingDatabase) } finally { stagingDatabase.close() }
+            currentCoroutineContext().ensureActive()
+            val envelope = seal(deviceKey(true), sealed, DEVICE_AAD)
+            check(metadata.edit().putString("salt", encode(salt)).putString("envelope", encode(envelope))
+                .putInt("kdf_version", ARGON2ID).putBoolean("promote_restore", true).commit())
+            committed = true
+            promoteRestore()
+            return openInitializedDatabase(key) to options
+        } finally {
+            if (!committed && !initialized) context.deleteDatabase(stagingName)
+            key.fill(0)
+            password.fill('\u0000')
+        }
+    }
+
+    private fun promoteRestore() {
+        val destination = context.getDatabasePath(dbName)
+        if (!destination.exists()) {
+            val staged = context.getDatabasePath(stagingName)
+            check(staged.isFile && staged.length() > 0) { "Pending restoration is missing" }
+            Files.move(staged.toPath(), destination.toPath(), StandardCopyOption.ATOMIC_MOVE)
+        }
+    }
+
+    private fun openInitializedDatabase(key: ByteArray): JournalDatabase {
+        val db = database(key)
+        if (metadata.contains("creating") || metadata.contains("promote_restore")) {
+            if (!metadata.edit().remove("creating").remove("promote_restore").commit()) {
+                db.close()
+                error("Could not complete vault setup")
+            }
+        }
+        return db
     }
 
     private fun passwordKey(password:CharArray):ByteArray {
@@ -308,9 +361,9 @@ class Vault(private val context: Context, private val testNamespace: String? = n
         runCatching { KeyStore.getInstance("AndroidKeyStore").apply { load(null); deleteEntry(alias) } }
     }
 
-    private fun database(key: ByteArray): JournalDatabase {
+    private fun database(key: ByteArray, name: String = dbName, staging: Boolean = false): JournalDatabase {
         System.loadLibrary("sqlcipher")
-        val db = Room.databaseBuilder(context, JournalDatabase::class.java, dbName)
+        val builder = Room.databaseBuilder(context, JournalDatabase::class.java, name)
             .openHelperFactory(SupportOpenHelperFactory(key.copyOf()))
             .addMigrations(object : Migration(1, 2) {
                 override fun migrate(db: SupportSQLiteDatabase) {
@@ -344,7 +397,8 @@ class Vault(private val context: Context, private val testNamespace: String? = n
                     db.execSQL("ALTER TABLE entries ADD COLUMN coverPhotoId TEXT")
                 }
             })
-            .build()
+        if (staging) builder.setJournalMode(RoomDatabase.JournalMode.TRUNCATE)
+        val db = builder.build()
         try { db.openHelper.writableDatabase } catch (error: Throwable) { db.close(); throw error }
         return db
     }

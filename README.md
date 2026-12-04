@@ -1,15 +1,20 @@
 # Qalam · قلم
 
-An offline Android journal and private sanctuary. **Development checkpoint, not a release candidate.** The existing implementation is not suitable for storing irreplaceable data: complete media-capable backup, rich text, and runtime security checks remain open.
+An offline Android journal with an encrypted vault and two illustrated writing environments. The current APK is for internal testing. Production readiness is tracked in [Release readiness](docs/RELEASE_READINESS.md).
 
 ## Develop
 
-Install JDK 17, Gradle 8.11.1, Android SDK 35 and its build tools. From the repository root:
+Install JDK 17, Android SDK 35, build-tools 35.0.0 and platform-tools. The checked-in wrapper pins Gradle 8.11.1 and verifies its distribution checksum.
 
 ```sh
-gradle :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease
+./gradlew :app:connectedDebugAndroidTest
 ```
 
-The debug APK is generated at `app/build/outputs/apk/debug/app-debug.apk` if the build succeeds. No production signing material belongs in this repository. See [execution checklist](docs/EXECUTION_CHECKLIST.md), [security model](docs/SECURITY_MODEL.md), and [reference analysis](docs/REFERENCE_ANALYSIS.md).
+The debug APK is generated at `app/build/outputs/apk/debug/app-debug.apk`. GitHub Actions uploads a versioned internal APK, test reports and synthetic screenshots. Debug signing identities can differ across builds. Preserve an independent encrypted backup before changing builds on a test device.
 
-Debug APKs generated on different runners may not share a signing identity. Do not uninstall an installed journal to work around an upgrade-signature mismatch. Do not store personal data until `docs/RELEASE_READINESS.md` has an approved status.
+- [Owner access and recovery](docs/OWNER_GUIDE.md)
+- [Acceptance matrix](docs/ACCEPTANCE_MATRIX.md)
+- [Architecture](docs/ARCHITECTURE.md)
+- [Backup format](docs/BACKUP_FORMAT.md)
+- [Security model](docs/SECURITY_MODEL.md)

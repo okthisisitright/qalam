@@ -77,7 +77,7 @@ class VisualEvidenceTest {
         compose.onNodeWithText("‹ Sanctuary").performScrollTo().performClick()
         capture("09-reverie")
         compose.onNodeWithText("Begin writing").performClick()
-        compose.onNodeWithText("Untitled", substring=false).performTextInput("A synthetic afternoon")
+        compose.onNode(hasSetTextAction()).performTextInput("A synthetic afternoon")
         val words = "The paths looked quiet after the rain.\nصبح بخیر\nأهلاً وسهلاً"
         compose.activityRule.scenario.onActivity { activity ->
             val editor = requireNotNull(nativeEditor(activity.window.decorView))
