@@ -8,6 +8,7 @@ import java.io.ByteArrayOutputStream
 import java.security.KeyStore
 import java.util.Random
 import java.util.UUID
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -35,6 +36,7 @@ class MediaBackupInstrumentedTest {
             bitmap.recycle()
             val photo = MediaStore.import(source, MediaKind.PHOTO, entry.id, ByteArrayInputStream(image))
             val art = MediaStore.import(source, MediaKind.WALLPAPER, null, ByteArrayInputStream(image))
+            source.entries().setCover(entry.id, photo.id)
             val options = VaultOptions(environment = "REVERIE", wallpaper = art.id, sound = "rain", writingSize = 22, writingSpacing = 150)
             source.media().setOptions(options)
             val archive = ByteArrayOutputStream().use { out ->
@@ -48,7 +50,8 @@ class MediaBackupInstrumentedTest {
                 assertEquals(0, target.media().count())
             }
             assertEquals(options, StreamingBackup.restore(target, ByteArrayInputStream(archive), password.toCharArray()))
-            assertEquals(listOf(entry), target.entries().snapshot())
+            assertEquals(listOf(entry.copy(coverPhotoId = photo.id)), target.entries().snapshot())
+            assertEquals(photo.id, target.entries().archive("", "Photos", "Newest", 10).first().single().coverPhotoId)
             assertEquals(1, target.entries().snapshotRevisions().size)
             assertEquals(2, target.media().count())
             val restored = requireNotNull(target.media().find(photo.id))

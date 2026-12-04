@@ -67,7 +67,7 @@ internal object BackupEnvelope {
 }
 
 internal object StreamingBackup {
-    private const val SCHEMA = 2
+    private const val SCHEMA = 3
     private const val MAX_RECORDS = 100_000
     private const val FIELD_LIMIT = 2 * 1024 * 1024
     private const val END = 0x51414c4d
@@ -77,6 +77,7 @@ internal object StreamingBackup {
             db.withTransaction {
                 val entries = db.entries()
                 val media = db.media()
+                check(!entries.hasInvalidCovers())
                 DataOutputStream(BackupEnvelope.encrypt(target.buffered(), password).buffered()).use { out ->
                     out.writeInt(SCHEMA)
                     out.options(media.options() ?: VaultOptions())
@@ -140,7 +141,7 @@ internal object StreamingBackup {
                     var previous = ""
                     repeat(input.count(MAX_RECORDS)) {
                         currentCoroutineContext().ensureActive()
-                        val row = input.entry()
+                        val row = input.entry(schema)
                         require(row.id > previous); previous = row.id
                         entries.put(row)
                     }
@@ -183,6 +184,7 @@ internal object StreamingBackup {
                     }
                     options.wallpaper?.let { require(media.find(it)?.kind == MediaKind.WALLPAPER.name) }
                     if (options.sound !in setOf("off", "rain", "wind")) require(media.find(options.sound)?.kind == MediaKind.AUDIO.name)
+                    require(!entries.hasInvalidCovers()) { "A cover photo is missing or belongs to a different entry" }
                     require(input.readInt() == END && input.read() == -1) { "Incomplete backup" }
                     media.setOptions(options)
                     options
@@ -212,10 +214,11 @@ internal object StreamingBackup {
     private fun DataOutputStream.entry(e: Entry) {
         text(e.id); text(e.title); text(e.body); text(e.journalDate); writeLong(e.createdAt); writeLong(e.modifiedAt)
         writeBoolean(e.favorite); writeBoolean(e.archived); writeBoolean(e.deletedAt != null); e.deletedAt?.let(::writeLong)
-        text(e.mood); text(e.tags); text(e.document); optional(e.letterOpenDate)
+        text(e.mood); text(e.tags); text(e.document); optional(e.letterOpenDate); optional(e.coverPhotoId)
     }
-    private fun DataInputStream.entry() = Entry(uuid(), text(), text(), date(), time(), time(), readBoolean(), readBoolean(),
-        if (readBoolean()) time() else null, text(), text(), text(), optional()?.let(::date))
+    private fun DataInputStream.entry(schema: Int) = Entry(uuid(), text(), text(), date(), time(), time(), readBoolean(), readBoolean(),
+        if (readBoolean()) time() else null, text(), text(), text(), optional()?.let(::date),
+        if (schema >= 3) optional()?.let(::uuid) else null)
     private fun DataOutputStream.revision(r: Revision) {
         text(r.id); text(r.entryId); writeLong(r.recordedAt); text(r.title); text(r.body); text(r.document)
         text(r.journalDate); text(r.mood); text(r.tags); optional(r.letterOpenDate)

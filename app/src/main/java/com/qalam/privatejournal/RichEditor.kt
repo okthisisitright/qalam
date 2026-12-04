@@ -9,6 +9,9 @@ import android.text.SpannableStringBuilder
 import android.text.TextWatcher
 import android.text.style.*
 import android.view.Gravity
+import android.view.ActionMode
+import android.view.Menu
+import android.view.MenuItem
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
@@ -159,10 +162,28 @@ fun RichEditor(entry: Entry, ink: Color, muted: Color, accent: Color, focus: Boo
                 }
             }.apply {
                 background=null;setPadding(0,8,0,8);gravity=Gravity.TOP or Gravity.START
+                isSaveEnabled = false
+                importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+                customSelectionActionModeCallback = object : ActionMode.Callback {
+                    override fun onCreateActionMode(mode: ActionMode, menu: Menu) = true
+                    override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean {
+                        menu.removeItem(android.R.id.copy)
+                        menu.removeItem(android.R.id.cut)
+                        menu.removeItem(android.R.id.shareText)
+                        for (index in menu.size() - 1 downTo 0) {
+                            val item = menu.getItem(index)
+                            if (item.intent != null) item.isVisible = false
+                        }
+                        return true
+                    }
+                    override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean = item.intent != null
+                    override fun onDestroyActionMode(mode: ActionMode) = Unit
+                }
                 inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
                 imeOptions=EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
                 filters=arrayOf(InputFilter.LengthFilter(maxOf(280_000,entry.body.length)))
                 textDirection=View.TEXT_DIRECTION_FIRST_STRONG
+                textAlignment=View.TEXT_ALIGNMENT_TEXT_START
                 typeface = when(options.writingFont) {
                     "literary" -> ResourcesCompat.getFont(context,R.font.literata)
                     "sans" -> ResourcesCompat.getFont(context,R.font.manrope)

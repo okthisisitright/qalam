@@ -43,7 +43,7 @@ internal fun AttachmentStrip(photos: List<VaultMedia>, model: JournalModel, acce
 }
 
 @Composable
-internal fun PrivateImageViewer(photo: VaultMedia, model: JournalModel, ink: Color, paper: Color, shared: Modifier) {
+internal fun PrivateImageViewer(photo: VaultMedia, isCover: Boolean, model: JournalModel, ink: Color, paper: Color, error: String?, shared: Modifier) {
     var confirming by remember(photo.id) { mutableStateOf(false) }
     var loaded by remember(photo.id) { mutableStateOf(false) }
     val bitmap by produceState<Bitmap?>(null, photo.id) { value = model.mediaBitmap(photo, 1500); loaded = true }
@@ -67,6 +67,10 @@ internal fun PrivateImageViewer(photo: VaultMedia, model: JournalModel, ink: Col
             }, contentScale = ContentScale.Fit) } ?: Text(if(loaded) "This photo could not be decoded." else "Preparing photo…", color = ink)
         }
         if (zoom > 1f) TextButton({ zoom = 1f; pan = Offset.Zero }, Modifier.align(Alignment.CenterHorizontally)) { Text("Reset zoom") }
+        TextButton({ model.toggleCover(photo) }, Modifier.align(Alignment.CenterHorizontally), enabled = bitmap != null) {
+            Text(if (isCover) "Remove as cover" else "Use as cover", color = ink)
+        }
+        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     }
     if(confirming) AlertDialog(onDismissRequest={confirming=false},title={Text("Remove this photo?")},
         text={Text("This removes the attachment from the current entry. Existing backup files are unchanged.")},
@@ -155,7 +159,7 @@ internal fun BackupDetails(state: JournalState, model: JournalModel, muted: Colo
     var showStorage by remember { mutableStateOf(false) }
     TextButton({showStorage=true}) { Text("Storage usage") }
     if(showStorage) {
-        val usage by produceState<Pair<Long,Long>?>(null, state.imports.size, state.entries.size) { value = model.storageUsage() }
+        val usage by produceState<Pair<Long,Long>?>(null) { value = model.storageUsage() }
         AlertDialog(onDismissRequest={showStorage=false}, title={Text("Private storage")},text={
             val values=usage
             if(values==null) Text("Measuring vault…") else Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {

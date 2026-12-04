@@ -59,8 +59,12 @@ class JournalQualityInstrumentedTest {
             assertEquals(120,page.size)
             assertEquals(id,search.single().id)
             assertEquals(240,search.single().body.length)
+            assertEquals(listOf(JournalDay("2024-02-29", 1)), dao.month("2024-02-01", "2024-02-29").first())
+            assertEquals(listOf(id), dao.day("2024-02-29", 20).first().map(Entry::id))
+            assertEquals(listOf(id), dao.onThisDay("2028-01-01", "02-29").first().map(Entry::id))
             dao.setArchived(id,true)
             assertEquals(longEntry.copy(archived=true),dao.find(id))
+            assertTrue(dao.month("2024-02-01", "2024-02-29").first().isEmpty())
             val output=InstrumentationRegistry.getArguments().getString("additionalTestOutputDir")
             if(output!=null) File(output,"archive-measurement.txt").apply { parentFile?.mkdirs() }.writeText(
                 "Android emulator: first 120 rows and encrypted search across 2,501 entries, combined: $milliseconds ms\n")

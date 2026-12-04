@@ -11,10 +11,13 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
+import org.bouncycastle.crypto.generators.Argon2BytesGenerator
+import org.bouncycastle.crypto.params.Argon2Parameters
 import java.security.KeyStore
 import java.security.SecureRandom
 import java.util.UUID
 import javax.crypto.Cipher
+import javax.crypto.AEADBadTagException
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.SecretKeyFactory
@@ -36,8 +39,15 @@ data class Entry(
     val mood: String = "",
     val tags: String = "",
     @ColumnInfo(defaultValue = "''") val document: String = "",
-    val letterOpenDate: String? = null
+    val letterOpenDate: String? = null,
+    val coverPhotoId: String? = null
 )
+
+private const val ENTRY_PREVIEW = "id,title,substr(body,1,240) AS body,journalDate,createdAt,modifiedAt," +
+    "favorite,archived,deletedAt,mood,tags,'' AS document,letterOpenDate,coverPhotoId"
+private const val ACTIVE_ENTRY = "deletedAt IS NULL AND archived = 0"
+
+data class JournalDay(val journalDate: String, val count: Int)
 
 @Entity(tableName="revisions",foreignKeys=[ForeignKey(entity=Entry::class,parentColumns=["id"],childColumns=["entryId"],onDelete=ForeignKey.CASCADE)],
     indices=[Index("entryId"),Index("recordedAt")])
@@ -49,10 +59,20 @@ data class Revision(@PrimaryKey val id:String,val entryId:String,val recordedAt:
 
 @Dao
 interface Entries {
-    @Query("SELECT id,title,substr(body,1,240) AS body,journalDate,createdAt,modifiedAt,favorite,archived,deletedAt,mood,tags,'' AS document,letterOpenDate FROM entries ORDER BY journalDate DESC, modifiedAt DESC")
-    fun observe(): Flow<List<Entry>>
+    @Query("SELECT " + ENTRY_PREVIEW + " FROM entries WHERE " + ACTIVE_ENTRY +
+        " ORDER BY modifiedAt DESC, id LIMIT 3")
+    fun recent(): Flow<List<Entry>>
+    @Query("SELECT " + ENTRY_PREVIEW + " FROM entries WHERE " + ACTIVE_ENTRY +
+        " AND journalDate < :yearStart AND substr(journalDate, 6) = :monthAndDay ORDER BY journalDate DESC, modifiedAt DESC, id LIMIT 3")
+    fun onThisDay(yearStart: String, monthAndDay: String): Flow<List<Entry>>
+    @Query("SELECT journalDate, COUNT(*) AS count FROM entries WHERE " + ACTIVE_ENTRY +
+        " AND journalDate BETWEEN :first AND :last GROUP BY journalDate")
+    fun month(first: String, last: String): Flow<List<JournalDay>>
+    @Query("SELECT " + ENTRY_PREVIEW + " FROM entries WHERE " + ACTIVE_ENTRY +
+        " AND journalDate = :date ORDER BY modifiedAt DESC, id LIMIT :limit")
+    fun day(date: String, limit: Int): Flow<List<Entry>>
     @Query("""
-        SELECT id,title,substr(body,1,240) AS body,journalDate,createdAt,modifiedAt,favorite,archived,deletedAt,mood,tags,'' AS document,letterOpenDate
+        SELECT """ + ENTRY_PREVIEW + """
         FROM entries
         WHERE (
             (:mode = 'Trash' AND deletedAt IS NOT NULL) OR
@@ -69,9 +89,25 @@ interface Entries {
     fun archive(query: String, mode: String, sort: String, limit: Int): Flow<List<Entry>>
     @Query("UPDATE entries SET archived=:archived WHERE id=:id AND deletedAt IS NULL") suspend fun setArchived(id:String, archived:Boolean)
     @Query("UPDATE entries SET deletedAt=NULL WHERE id=:id AND deletedAt IS NOT NULL") suspend fun restoreEntry(id:String)
+    @Query("UPDATE entries SET coverPhotoId=:photoId WHERE id=:entryId")
+    suspend fun setCover(entryId: String, photoId: String?)
+    @Query("UPDATE entries SET coverPhotoId=NULL WHERE coverPhotoId=:photoId")
+    suspend fun clearCover(photoId: String)
+    @Query("""
+        SELECT EXISTS(SELECT 1 FROM entries WHERE coverPhotoId IS NOT NULL AND NOT EXISTS(
+            SELECT 1 FROM vault_media WHERE id = entries.coverPhotoId AND owner = entries.id AND kind = 'PHOTO'
+        ))
+    """)
+    suspend fun hasInvalidCovers(): Boolean
     @Upsert suspend fun put(entry: Entry)
     @Query("SELECT * FROM entries WHERE id=:id") suspend fun find(id:String):Entry?
-    @Query("SELECT * FROM revisions WHERE entryId=:entryId ORDER BY recordedAt DESC") fun revisions(entryId:String):Flow<List<Revision>>
+    @Query("""
+        SELECT id,entryId,recordedAt,title,substr(body,1,120) AS body,'' AS document,journalDate,mood,tags,letterOpenDate
+        FROM revisions WHERE entryId=:entryId ORDER BY recordedAt DESC, id
+    """)
+    fun revisions(entryId: String): Flow<List<Revision>>
+    @Query("SELECT * FROM revisions WHERE id=:id AND entryId=:entryId")
+    suspend fun revision(id: String, entryId: String): Revision?
     @Query("SELECT * FROM revisions ORDER BY recordedAt DESC") suspend fun snapshotRevisions():List<Revision>
     @Query("SELECT MAX(recordedAt) FROM revisions WHERE entryId=:entryId") suspend fun latestRevision(entryId:String):Long?
     @Insert suspend fun insertRevision(revision:Revision)
@@ -106,11 +142,13 @@ interface Entries {
     suspend fun purge(id: String)
 }
 
-@Database(entities = [Entry::class, Revision::class, VaultMedia::class, MediaChunk::class, VaultOptions::class], version = 5, exportSchema = false)
+@Database(entities = [Entry::class, Revision::class, VaultMedia::class, MediaChunk::class, VaultOptions::class], version = 6, exportSchema = false)
 abstract class JournalDatabase : RoomDatabase() {
     abstract fun entries(): Entries
     abstract fun media(): MediaDao
 }
+
+internal class IncorrectPassword : Exception()
 
 /** Password wraps a random database key; Android Keystore protects the envelope in addition.
  * The database key is separate from the password and is never stored as plaintext.
@@ -133,13 +171,12 @@ class Vault(private val context: Context, private val testNamespace: String? = n
         val salt = bytes(16)
         var database: JournalDatabase? = null
         try {
-            val passwordKey = derive(password, salt)
-            val sealed = try { seal(passwordKey, key, PASSWORD_AAD) } finally { passwordKey.encoded?.fill(0) }
+            val sealed = seal(derive(password, salt, ARGON2ID), key, PASSWORD_AAD)
             val envelope = seal(deviceKey(true), sealed, DEVICE_AAD)
             // Persist recoverable key material before creating the new database. An interrupted
             // first setup can resume with the same password, never by replacing an existing vault.
             check(metadata.edit().putString("salt", encode(salt)).putString("envelope", encode(envelope))
-                .putBoolean("creating", true).commit())
+                .putInt("kdf_version", ARGON2ID).putBoolean("creating", true).commit())
             database = database(key)
             check(metadata.edit().remove("creating").commit())
             return database
@@ -169,7 +206,9 @@ class Vault(private val context: Context, private val testNamespace: String? = n
         val salt=decode(requireNotNull(metadata.getString("salt",null)))
         val envelope=decode(requireNotNull(metadata.getString("envelope",null)))
         val sealed=open(deviceKey(false),envelope,DEVICE_AAD)
-        return open(derive(password,salt),sealed,PASSWORD_AAD)
+        val wrappingKey = derive(password, salt, metadata.getInt("kdf_version", PBKDF2))
+        return try { open(wrappingKey, sealed, PASSWORD_AAD) }
+        catch (_: AEADBadTagException) { throw IncorrectPassword() }
     }
 
     /** Rewrap the existing database key; the encrypted database itself remains unchanged. */
@@ -179,11 +218,11 @@ class Vault(private val context: Context, private val testNamespace: String? = n
             val key=passwordKey(current)
             try {
                 val salt=bytes(16)
-                val sealed=seal(derive(replacement,salt),key,PASSWORD_AAD)
+                val sealed=seal(derive(replacement, salt, ARGON2ID),key,PASSWORD_AAD)
                 val envelope=seal(deviceKey(false),sealed,DEVICE_AAD)
                 val oldBiometric = metadata.getString("biometric_alias", null)
                 check(metadata.edit().putString("salt",encode(salt)).putString("envelope",encode(envelope))
-                    .remove("biometric_alias").remove("biometric_envelope").commit())
+                    .putInt("kdf_version", ARGON2ID).remove("biometric_alias").remove("biometric_envelope").commit())
                 deleteBiometricKey(oldBiometric)
             }finally{key.fill(0)}
         }finally{current.fill('\u0000');replacement.fill('\u0000')}
@@ -300,6 +339,10 @@ class Vault(private val context: Context, private val testNamespace: String? = n
                     db.execSQL("ALTER TABLE vault_options ADD COLUMN reminderDays INTEGER NOT NULL DEFAULT 0")
                     db.execSQL("ALTER TABLE vault_options ADD COLUMN backupHistory TEXT NOT NULL DEFAULT ''")
                 }
+            }, object : Migration(5, 6) {
+                override fun migrate(db: SupportSQLiteDatabase) {
+                    db.execSQL("ALTER TABLE entries ADD COLUMN coverPhotoId TEXT")
+                }
             })
             .build()
         try { db.openHelper.writableDatabase } catch (error: Throwable) { db.close(); throw error }
@@ -318,12 +361,38 @@ class Vault(private val context: Context, private val testNamespace: String? = n
         }
     }
 
-    private fun derive(password: CharArray, salt: ByteArray): SecretKey {
+    private fun derive(password: CharArray, salt: ByteArray, version: Int): SecretKey {
+        require(salt.size == 16)
+        val key = when (version) {
+            PBKDF2 -> deriveLegacyPassword(password, salt)
+            ARGON2ID -> deriveArgon2(password, salt)
+            else -> error("Unsupported vault password format")
+        }
+        return try { SecretKeySpec(key, "AES") } finally { key.fill(0) }
+    }
+
+    private fun deriveLegacyPassword(password: CharArray, salt: ByteArray): ByteArray {
         val spec = PBEKeySpec(password, salt, 600_000, 256)
-        return try {
-            val key = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
-            try { SecretKeySpec(key, "AES") } finally { key.fill(0) }
-        } finally { spec.clearPassword() }
+        return try { SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded }
+        finally { spec.clearPassword() }
+    }
+
+    private fun deriveArgon2(password: CharArray, salt: ByteArray): ByteArray {
+        val parameters = Argon2Parameters.Builder(Argon2Parameters.ARGON2_id)
+            .withVersion(Argon2Parameters.ARGON2_VERSION_13)
+            .withSalt(salt)
+            .withMemoryAsKB(32 * 1024)
+            .withIterations(3)
+            .withParallelism(1)
+            .build()
+        val key = ByteArray(32)
+        try {
+            Argon2BytesGenerator().apply { init(parameters) }.generateBytes(password, key)
+            return key
+        } catch (failure: Throwable) {
+            key.fill(0)
+            throw failure
+        } finally { parameters.clear() }
     }
 
     private fun seal(key: SecretKey, message: ByteArray, aad: ByteArray): ByteArray {
@@ -346,6 +415,8 @@ class Vault(private val context: Context, private val testNamespace: String? = n
     private fun encode(bytes: ByteArray) = Base64.encodeToString(bytes, Base64.NO_WRAP)
     private fun decode(value: String) = Base64.decode(value, Base64.NO_WRAP)
     companion object {
+        private const val PBKDF2 = 1
+        private const val ARGON2ID = 2
         private val PASSWORD_AAD = "qalam:password:1".toByteArray()
         private val DEVICE_AAD = "qalam:device:1".toByteArray()
     }

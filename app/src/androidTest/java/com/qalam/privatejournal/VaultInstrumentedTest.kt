@@ -12,6 +12,32 @@ import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class VaultInstrumentedTest {
+    @Test fun schemaFiveMigratesWithoutReplacingExistingEntries() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val namespace = "test-${UUID.randomUUID()}"
+        val vault = Vault(context, namespace)
+        val password = "synthetic migration password"
+        val entry = Entry(UUID.randomUUID().toString(), "Existing entry", "Keep these words.", "2024-02-29", 1, 2)
+        try {
+            vault.create(password.toCharArray()).use { db ->
+                db.entries().put(entry)
+                db.openHelper.writableDatabase.apply {
+                    execSQL("ALTER TABLE entries DROP COLUMN coverPhotoId")
+                    version = 5
+                }
+            }
+            vault.unlock(password.toCharArray()).use { db ->
+                assertEquals(entry, db.entries().find(entry.id))
+                assertEquals(6, db.openHelper.writableDatabase.version)
+                assertFalse(db.entries().hasInvalidCovers())
+            }
+        } finally {
+            context.deleteDatabase("journal-$namespace.db")
+            context.deleteSharedPreferences("vault_metadata-$namespace")
+            KeyStore.getInstance("AndroidKeyStore").apply { load(null); deleteEntry("qalam-vault-envelope-v1-$namespace") }
+        }
+    }
+
     @Test fun encryptedDatabaseAndPortableCrossVaultRestore() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val a = "test-${UUID.randomUUID()}"; val b = "test-${UUID.randomUUID()}"

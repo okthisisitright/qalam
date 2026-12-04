@@ -22,3 +22,12 @@ Status: **IN PROGRESS / NOT RELEASE READY**. The full submitted product specific
 3. Verify text backup round trip and extend to complete streaming attachment/revision backups and recovery before using real data.
 4. Complete rich-text editor, revisions, attachments, metadata, settings and motion contracts. Harden storage and lifecycle races.
 5. Complete visual refinement and all mission acceptance tests; publish an accurately labeled APK.
+
+## Resumed from merged main
+
+The continuation starts at `6b62ae1` (PR #1). Run [47267183144](https://github.com/okthisisitright/qalam/actions/runs/47267183144) passed APK/release assembly, lint, unit tests, API 35 instrumentation and API 29 smoke tests. The APK and synthetic screenshot artifacts exist in GitHub Actions. The repository already implements encrypted attachments, Tink streaming backup, biometric enrollment/unlock, local ambient playback, private preferences, archive search, and image shared bounds. Earlier descriptions above are historical.
+
+- [ ] Verify this checkout with a reproducible local toolchain and inspect runtime evidence.
+- [ ] Close remaining journal durability, calendar scaling, attachment cover and compatibility gaps.
+- [ ] Verify recovery over the Android file-picker flow and expand privacy, motion and visual checks.
+- [ ] Publish a verified internal APK and branch/PR. Keep the production signing and physical-device gates explicit.
