@@ -28,7 +28,12 @@ class MotionRecordingTest {
             scenario.onActivity { it.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE) }
             try {
                 mark("unlock")
-                repeat(8) { click("build 0.1.0") }
+                val entrance = Rect().also { await("build 0.1.0").getBoundsInScreen(it) }
+                repeat(8) {
+                    touch(entrance)
+                    SystemClock.sleep(50)
+                }
+                await("Create sanctuary")
                 val password = "synthetic performance password"
                 fillPasswordFields(password, 2)
                 click("Create sanctuary")
@@ -129,10 +134,14 @@ class MotionRecordingTest {
     }
 
     private fun fillPasswordFields(password: String, count: Int) {
-        waitFor("password controls") { it.isEditable }
-        val editors = ui.rootInActiveWindow.walk()
-            .filter { it.isVisibleToUser && it.isEditable }
-            .sortedBy { Rect().also(it::getBoundsInScreen).top }.toList()
+        val deadline = SystemClock.elapsedRealtime() + 6_000
+        var editors = listOf<AccessibilityNodeInfo>()
+        while (SystemClock.elapsedRealtime() < deadline) {
+            editors = ui.rootInActiveWindow.walk().filter { it.isVisibleToUser && it.isEditable && it.isPassword }
+                .sortedBy { Rect().also(it::getBoundsInScreen).top }.toList()
+            if (editors.size >= count) break
+            SystemClock.sleep(60)
+        }
         check(editors.size >= count) { "Expected $count password fields, found ${editors.size}." }
         for (editor in editors.take(count)) {
             check(editor.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
