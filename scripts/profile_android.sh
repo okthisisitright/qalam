@@ -28,7 +28,11 @@ run_profile() {
         tee "$report/$mode.txt"
     grep -q 'OK (1 test)' "$report/$mode.txt"
 }
-run_profile measure
+adb logcat -c
+if ! run_profile measure; then
+    adb logcat -d > "$report/emulator-log.txt"
+    exit 1
+fi
 adb logcat -d -s QalamProfile:I > "$report/frame-times.txt"
 adb shell rm -f "$recording"
 adb shell screenrecord --time-limit 85 --bit-rate 4500000 "$recording" &

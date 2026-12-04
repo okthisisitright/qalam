@@ -46,6 +46,8 @@ android {
     if (providers.gradleProperty("qalamProfile").isPresent) {
         buildTypes.create("profile") {
             initWith(buildTypes.getByName("release"))
+            isMinifyEnabled = false
+            isShrinkResources = false
             signingConfig = signingConfigs.getByName("debug")
         }
         testBuildType = "profile"

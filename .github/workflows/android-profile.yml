@@ -1,5 +1,7 @@
 name: Android interaction profiling
 on:
+  push:
+    branches: [qalam-profiling-baseline]
   pull_request:
     paths:
       - 'app/**'
@@ -25,7 +27,7 @@ jobs:
         with:
           packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
       - uses: gradle/actions/setup-gradle@v4
-      - name: Build the optimized, test-signed APK and instrumentation
+      - name: Build the non-debuggable, test-signed APK and instrumentation
         run: ./gradlew --no-daemon -PqalamProfile :app:assembleProfile :app:assembleProfileAndroidTest
       - name: Enable emulator acceleration
         run: |
