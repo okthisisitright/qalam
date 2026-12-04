@@ -8,6 +8,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -259,6 +260,11 @@ private fun MonthDates(
     val offset = month.atDay(1).dayOfWeek.value - 1
     val label = remember { DateTimeFormatter.ofPattern("EEEE, d MMMM yyyy") }
     val weeks = (offset + month.lengthOfMonth() + 6) / 7
+    val selectedAmount by animateFloatAsState(
+        if (YearMonth.from(day) == month) 1f else 0f,
+        if (motion) spring(.85f, 630f) else snap(),
+        label = "selected date in this month",
+    )
     Column {
         repeat(weeks) { week ->
             if (week > 0) HorizontalDivider(thickness = .5.dp, color = p.muted.copy(alpha = .13f))
@@ -271,20 +277,22 @@ private fun MonthDates(
                             val count = counts[date.toString()] ?: 0
                             val active = date == day
                             val outline = RoundedCornerShape(15.dp)
-                            val emphasis by animateFloatAsState(if (active) 1f else 0f,
-                                if (motion) spring(.83f, 600f) else snap(), label = "calendar date selection")
                             val ink = if (active) p.paper else p.ink
                             val marked = lerp(p.horizon, p.distant, .28f)
                             Column(
                                 shared(date).fillMaxWidth().heightIn(min = 44.dp)
                                     .clip(outline)
-                                    .background(lerp(if (count > 0) marked else Color.Transparent, p.accent, emphasis.coerceIn(0f, 1f)))
+                                    .background(if (active) p.accent.copy(alpha = selectedAmount.coerceIn(.82f, 1f))
+                                        else if (count > 0) marked else Color.Transparent)
                                     .then(if (date == today && !active) Modifier.border(.7.dp, p.accent.copy(alpha = .60f), outline) else Modifier)
                                     .semantics {
                                         selected = active
                                         val entries = if (count == 1) "1 entry" else "$count entries"
                                         contentDescription = "${date.format(label)}, $entries"
-                                    }.pressable(label = "Open journal for this date", compression = .9f) { onSelect(date) },
+                                    }.clickable(
+                                        interactionSource = null, indication = null,
+                                        onClickLabel = "Open journal for this date", onClick = { onSelect(date) },
+                                    ),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.Center,
                             ) {

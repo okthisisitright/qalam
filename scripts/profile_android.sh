@@ -24,7 +24,9 @@ done > "$report/cold-launch.txt"
 run_profile() {
     local mode=$1
     adb shell pm clear "$package"
-    adb shell am instrument -w -e class "$test_class" -e qalamProfile "$mode" "$runner" |
+    local target=$test_class
+    if [[ $mode == record ]]; then target="$package.MotionRecordingTest"; fi
+    timeout 135s adb shell am instrument -w -e class "$target" -e qalamProfile "$mode" "$runner" |
         tee "$report/$mode.txt"
     grep -q 'OK (1 test)' "$report/$mode.txt"
 }
@@ -37,12 +39,14 @@ adb logcat -d -s QalamProfile:I > "$report/frame-times.txt"
 adb push app/src/main/res/drawable-nodpi/reverie_art.webp /sdcard/Download/qalam-synthetic-art.webp
 adb shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Download/qalam-synthetic-art.webp
 adb shell rm -f "$recording"
-adb shell screenrecord --time-limit 85 --bit-rate 4500000 "$recording" &
+adb shell cat /proc/uptime > "$report/recording-start.txt"
+adb shell screenrecord --time-limit 70 --bit-rate 4500000 "$recording" &
 recorder=$!
 stop_recording() {
     adb shell pkill -INT -x screenrecord || true
     wait "$recorder" || true
     adb pull "$recording" "$report/qalam-motion.mp4" || true
+    adb logcat -d -s QalamMotion:I > "$report/motion-cues.txt"
 }
 trap stop_recording EXIT
 if ! run_profile record; then

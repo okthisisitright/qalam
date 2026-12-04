@@ -52,7 +52,8 @@ class JournalQualityInstrumentedTest {
                 Entry(UUID.randomUUID().toString(), "Synthetic item $index", "Short synthetic journal body", "2025-01-01", index.toLong(), index.toLong())
             }
             dao.putAll(fixtures+longEntry)
-            dao.put(Entry(UUID.randomUUID().toString(), "Personal note", journalDate = "2024-02-29",
+            val noteId = UUID.randomUUID().toString()
+            dao.put(Entry(noteId, "Personal note", journalDate = "2024-02-29",
                 createdAt = 3, modifiedAt = 3, kind = NOTE))
             val start=System.nanoTime()
             val page=dao.archive("", "All", "Newest", 120).first()
@@ -63,7 +64,7 @@ class JournalQualityInstrumentedTest {
             assertEquals(240,search.single().body.length)
             assertEquals(listOf(JournalDay("2024-02-29", 1)), dao.month("2024-02-01", "2024-02-29").first())
             assertEquals(listOf(id), dao.day("2024-02-29", 20).first().map(Entry::id))
-            assertEquals(listOf(id), dao.onThisDay("2028-01-01", "02-29").first().map(Entry::id))
+            assertEquals(listOf(noteId, id), dao.onThisDay("2028-01-01", "02-29").first().map(Entry::id))
             dao.setArchived(id,true)
             assertEquals(longEntry.copy(archived=true),dao.find(id))
             assertTrue(dao.month("2024-02-01", "2024-02-29").first().isEmpty())

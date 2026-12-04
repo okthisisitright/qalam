@@ -104,8 +104,7 @@ internal fun JournalDock(route: Route, p: Palette, motion: Boolean, enabled: Boo
                         val center = item.start + item.width / 2
                         val capsuleCenter = left.value + width.value / 2
                         val distance = abs(center - capsuleCenter)
-                        val coverage = (1 - distance / (width.value / 2)).coerceIn(0f, 1f)
-                        lerp(p.ink, p.paper, ((coverage - .37f) / .48f).coerceIn(0f, 1f))
+                        if (distance < width.value * .24f) p.paper else p.ink
                     }
                 }
                 Column(

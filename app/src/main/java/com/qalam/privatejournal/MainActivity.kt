@@ -49,6 +49,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -500,8 +501,8 @@ private fun palette(theme: Environment) = when (theme) {
         }
         Column(Modifier.fillMaxWidth().weight(1f).padding(horizontal = 4.dp)) {
             AnimatedVisibility(!focus && !keyboardVisible,
-                enter = if (motion) expandVertically(spring(.94f, 600f)) + fadeIn(tween(140)) else EnterTransition.None,
-                exit = if (motion) shrinkVertically(spring(.99f, 700f)) + fadeOut(tween(95)) else ExitTransition.None) {
+                enter = if (motion && !keyboardVisible) fadeIn(tween(110)) else EnterTransition.None,
+                exit = if (motion && !keyboardVisible) fadeOut(tween(90)) else ExitTransition.None) {
                 Column(dateModifier.fillMaxWidth().padding(top = 7.dp, bottom = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(LocalDate.parse(entry.journalDate).format(DateTimeFormatter.ofPattern("EEEE, d MMMM")),
@@ -564,8 +565,12 @@ private fun palette(theme: Environment) = when (theme) {
     var title by remember(entry.id) { mutableStateOf(model.titleFor(entry)) }
     val style = MaterialTheme.typography.headlineLarge.copy(color = p.ink)
     BasicTextField(
-        title, { title = it; model.changeTitle(entry.id, epoch, it) },
-        Modifier.fillMaxWidth().padding(top = 5.dp), singleLine = true, textStyle = style,
+        title, {
+            title = it.replace('\n', ' ')
+            model.changeTitle(entry.id, epoch, title)
+        },
+        Modifier.fillMaxWidth().padding(top = 5.dp), maxLines = 2, textStyle = style,
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
         cursorBrush = SolidColor(p.accent),
         decorationBox = { field ->
             Box(Modifier.fillMaxWidth().heightIn(min = 44.dp), contentAlignment = Alignment.CenterStart) {
@@ -647,7 +652,7 @@ private fun palette(theme: Environment) = when (theme) {
                         .pressable { update(filter.copy(mode = mode, limit = 120)) }.padding(horizontal = 7.dp),
                     horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center,
                 ) {
-                    Text(mode, color = if (active) p.accent else p.muted, style = MaterialTheme.typography.labelLarge)
+                    Text(mode, color = if (active) p.accent else p.muted, style = MaterialTheme.typography.labelMedium)
                     Spacer(Modifier.padding(top = 4.dp).size(11.dp, 2.dp).background(if (active) p.accent else Color.Transparent))
                 }
             }

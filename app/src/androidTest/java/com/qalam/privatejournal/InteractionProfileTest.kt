@@ -5,7 +5,6 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.SystemClock
 import android.view.FrameMetrics
-import android.view.accessibility.AccessibilityNodeInfo
 import android.view.View
 import android.view.ViewGroup
 import android.view.Window
@@ -29,27 +28,18 @@ import kotlin.math.ceil
 class InteractionProfileTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
 
-    private var realRecording = false
-
     @Test fun journalInteraction() {
-        val mode = InstrumentationRegistry.getArguments().getString("qalamProfile")
-        assumeTrue(mode in setOf("measure", "record"))
+        assumeTrue(InstrumentationRegistry.getArguments().getString("qalamProfile") == "measure")
         val recorder = Frames()
-        val recording = mode == "record"
-        realRecording = recording
-        if (recording) compose.mainClock.autoAdvance = false
-        compose.activityRule.scenario.onActivity { activity ->
-            recorder.attach(activity.window)
-            if (recording) activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        }
+        compose.activityRule.scenario.onActivity { recorder.attach(it.window) }
         try {
             repeat(8) { tap("build 0.1.0") }
             compose.onNodeWithText("Password", substring = false).performTextInput("synthetic performance password")
             compose.onNodeWithText("Confirm password", substring = false).performTextInput("synthetic performance password")
             compose.onNodeWithText("Create sanctuary").performScrollTo().performClick()
             await("Begin writing")
-            idle(recording)
-            if (!recording) {
+            SystemClock.sleep(270)
+            run {
                 tap("Begin writing")
                 await("Focus")
                 val content = buildString {
@@ -96,121 +86,46 @@ class InteractionProfileTest {
                 tap("‹ Back")
             }
             recorder.phase("navigation") {
-                if (recording) {
-                    listOf("Calendar", "Memories", "Journal", "Memories", "Calendar", "Journal").forEach { tab ->
-                        compose.onNode(hasText(tab, substring = false) and hasClickAction()).performClick()
-                        playFrames(4)
-                    }
-                    idle(true)
-                }
                 tap("Calendar")
                 await("Today")
-                idle(recording)
+                SystemClock.sleep(270)
                 tap("Memories")
                 await("Search your journal")
-                idle(recording)
+                SystemClock.sleep(270)
                 tap("Journal")
-                await(if (recording) "Begin writing" else "Continue writing")
-                idle(recording)
+                await("Continue writing")
+                SystemClock.sleep(270)
                 tap("Calendar")
                 val date = java.time.LocalDate.now()
                 val dateLabel = date.format(java.time.format.DateTimeFormatter.ofPattern("EEEE, d MMMM yyyy"))
                 val day = compose.onNodeWithContentDescription(dateLabel, substring = true)
                 day.performScrollTo().performClick()
                 await("‹ Calendar")
-                idle(recording)
-                tap(if (recording) "Write for this day" else "Continue writing")
+                SystemClock.sleep(270)
+                tap("Continue writing")
                 await("Focus")
-                idle(recording)
+                SystemClock.sleep(270)
                 tap("‹ Back")
                 tap("‹ Calendar")
             }
             recorder.phase("month_scrolling") {
                 repeat(3) {
                     compose.onNodeWithContentDescription("Next month").performClick()
-                    idle(recording)
+                    SystemClock.sleep(270)
                 }
                 tap("Today")
                 val calendar = compose.onNodeWithText("Today")
                 calendar.performTouchInput { swipeUp(startY = centerY, endY = centerY - 90f) }
             }
-            if (recording) recordPhoto()
         } finally {
-            compose.activityRule.scenario.onActivity {
-                recorder.detach(it.window)
-                if (recording) it.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-            }
+            compose.activityRule.scenario.onActivity { recorder.detach(it.window) }
         }
     }
 
-    private fun idle(recording: Boolean) {
-        if (recording) playFrames(38) else SystemClock.sleep(270)
-    }
-
-    private fun tap(label: String) {
-        compose.onNodeWithText(label, substring = false).performClick()
-        if (realRecording) playFrames(5)
-    }
+    private fun tap(label: String) = compose.onNodeWithText(label, substring = false).performClick()
 
     private fun await(label: String) = compose.waitUntil(30_000) {
-        if (realRecording) playFrames(1)
         compose.onAllNodesWithText(label, substring = false).fetchSemanticsNodes().isNotEmpty()
-    }
-
-    private fun playFrames(count: Int) {
-        repeat(count) {
-            compose.mainClock.advanceTimeByFrame()
-            SystemClock.sleep(16)
-        }
-    }
-
-    private fun recordPhoto() {
-        tap("Journal")
-        await("Continue writing")
-        tap("Continue writing")
-        await("Focus")
-        tap("Add photo")
-        val downloads = documentNode {
-            it.text?.toString() == "Downloads" || it.contentDescription?.toString() in setOf("Show roots", "Show navigation drawer")
-        }
-        if (downloads.text?.toString() != "Downloads") {
-            clickDocument(downloads)
-            clickDocument(documentNode { it.text?.toString() == "Downloads" })
-        }
-        clickDocument(documentNode { it.text?.toString() == "qalam-synthetic-art.webp" })
-        await("Unlock and import")
-        compose.onNodeWithText("Password", substring = false).performTextInput("synthetic performance password")
-        compose.onNodeWithText("Unlock and import").performScrollTo().performClick()
-        await("Focus")
-        compose.waitUntil(15_000) {
-            playFrames(1)
-            compose.onAllNodesWithContentDescription("Journal photo").fetchSemanticsNodes().isNotEmpty()
-        }
-        compose.onNodeWithContentDescription("Journal photo").performClick()
-        idle(true)
-        tap("‹ Entry")
-        idle(true)
-    }
-
-    private fun documentNode(matches: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo {
-        fun find(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
-            if (node.isVisibleToUser && matches(node)) return node
-            repeat(node.childCount) { node.getChild(it)?.let { child -> find(child)?.let { return it } } }
-            return null
-        }
-        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
-        val deadline = SystemClock.elapsedRealtime() + 15_000
-        while (SystemClock.elapsedRealtime() < deadline) {
-            val root = automation.rootInActiveWindow
-            if (root?.packageName?.toString()?.endsWith("documentsui") == true) find(root)?.let { return it }
-            SystemClock.sleep(90)
-        }
-        error("The document picker did not expose the synthetic photo.")
-    }
-
-    private fun clickDocument(node: AccessibilityNodeInfo) {
-        val target = generateSequence(node) { it.parent }.firstOrNull { it.isClickable }
-        check(target?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true)
     }
 
     private fun findEditor(view: View): EditText? {

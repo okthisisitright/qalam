@@ -60,7 +60,7 @@ internal fun PrivateNavigation(
                 }
                 val direction = if (forward) 1 else -1
                 val position = spring(.94f, 490f, IntOffset(1, 1))
-                when {
+                val transition = when {
                     !motion -> EnterTransition.None togetherWith ExitTransition.None
                     lateral -> (
                         slideInHorizontally(position) { direction * horizontal * it / 7 } + fadeIn(tween(170))
@@ -72,6 +72,7 @@ internal fun PrivateNavigation(
                     forward -> (slideInVertically(position) { it / 14 } + fadeIn(tween(175))) togetherWith fadeOut(tween(125))
                     else -> fadeIn(tween(140)) togetherWith (slideOutVertically(position) { it / 14 } + fadeOut(tween(140)))
                 }
+                transition.using(null)
             },
             content = screen,
         )
