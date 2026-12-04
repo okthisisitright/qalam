@@ -8,9 +8,11 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.room.withTransaction
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.time.LocalDate
@@ -61,6 +63,7 @@ class JournalModel(application: Application) : AndroidViewModel(application) {
     private var revisionObserver:Job?=null
     private var photoObserver: Job? = null
     private var importObserver: Job? = null
+    private val vaultReaders = mutableSetOf<Job>()
     private val access = Mutex()
     // Accepted writes finish even if the activity and its ViewModel are destroyed while locking.
     private val persistence = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -205,7 +208,7 @@ class JournalModel(application: Application) : AndroidViewModel(application) {
             error = if (warnAboutUnsavedWriting) "Some recent changes could not be saved before locking." else null)
         warnAboutUnsavedWriting = false
         importObserver = viewModelScope.launch {
-            db.media().imports().collect { rows ->
+            observeVault { it.media().imports() }.collect { rows ->
                 if (session == epoch && database === db) _state.value = _state.value.copy(imports = rows)
             }
         }
@@ -234,11 +237,17 @@ class JournalModel(application: Application) : AndroidViewModel(application) {
         revisionObserver?.cancel();revisionObserver=null
         photoObserver?.cancel(); photoObserver=null
         importObserver?.cancel(); importObserver=null
+        val readers = vaultReaders.toList()
+        readers.forEach { it.cancel() }
         val closing = database
         database = null
         _state.value = JournalState(initialized = vault.initialized)
         if (closing != null) persistence.launch {
-            access.withLock { withContext(Dispatchers.IO) { closing.close() } }
+            access.withLock {
+                // Cancelling a Room Flow does not immediately stop its in-flight cursor query.
+                readers.joinAll()
+                withContext(Dispatchers.IO) { closing.close() }
+            }
         }
     }
 
@@ -272,11 +281,11 @@ class JournalModel(application: Application) : AndroidViewModel(application) {
             saveFailed = draft != null, revisions = emptyList(), editorEpoch = _state.value.editorEpoch + 1, photos = emptyList())
         val db=database?:return;val epoch=session
         revisionObserver?.cancel()
-        revisionObserver=viewModelScope.launch{db.entries().revisions(entry.id).collect{ rows ->
+        revisionObserver=viewModelScope.launch{observeVault { it.entries().revisions(entry.id) }.collect{ rows ->
             if(epoch==session && _state.value.selected?.id==entry.id)_state.value=_state.value.copy(revisions=rows)
         }}
         photoObserver?.cancel()
-        photoObserver = viewModelScope.launch { db.media().photos(entry.id).collect { rows ->
+        photoObserver = viewModelScope.launch { observeVault { it.media().photos(entry.id) }.collect { rows ->
             if (epoch == session && _state.value.selected?.id == entry.id) _state.value = _state.value.copy(photos = rows)
         } }
     }
@@ -362,15 +371,29 @@ class JournalModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun browse(query: String, mode: String, sort: String, limit: Int) =
-        database?.entries()?.archive(query.trim().take(160), mode, sort, limit) ?: emptyFlow()
+    private fun <T> observeVault(query: (JournalDatabase) -> Flow<T>): Flow<T> {
+        val db = database
+        return channelFlow {
+            if (db == null || database !== db) return@channelFlow
+            val reader = coroutineContext.job
+            vaultReaders.add(reader)
+            try {
+                query(db).collect { send(it) }
+            } finally {
+                vaultReaders.remove(reader)
+            }
+        }.flowOn(Dispatchers.Main.immediate)
+    }
 
-    fun recent() = database?.entries()?.recent() ?: emptyFlow()
-    fun onThisDay(today: LocalDate) = database?.entries()
-        ?.onThisDay(today.withDayOfYear(1).toString(), today.toString().takeLast(5)) ?: emptyFlow()
-    fun daysIn(month: YearMonth) = database?.entries()
-        ?.month(month.atDay(1).toString(), month.atEndOfMonth().toString()) ?: emptyFlow()
-    fun forDay(date: LocalDate, limit: Int) = database?.entries()?.day(date.toString(), limit) ?: emptyFlow()
+    fun browse(query: String, mode: String, sort: String, limit: Int) =
+        observeVault { it.entries().archive(query.trim().take(160), mode, sort, limit) }
+
+    fun recent() = observeVault { it.entries().recent() }
+    fun onThisDay(today: LocalDate) = observeVault {
+        it.entries().onThisDay(today.withDayOfYear(1).toString(), today.toString().takeLast(5))
+    }
+    fun daysIn(month: YearMonth) = observeVault { it.entries().month(month.atDay(1).toString(), month.atEndOfMonth().toString()) }
+    fun forDay(date: LocalDate, limit: Int) = observeVault { it.entries().day(date.toString(), limit) }
 
     fun duplicate(entry: Entry) {
         val db = database ?: return
@@ -571,8 +594,11 @@ class JournalModel(application: Application) : AndroidViewModel(application) {
 
     suspend fun coverBitmap(id: String, entryId: String): Bitmap? {
         val db = database ?: return null
-        val media = db.media().find(id)?.takeIf { it.owner == entryId && it.kind == MediaKind.PHOTO.name }
-        return media?.let { mediaBitmap(it, 240) }
+        return access.withLock {
+            if (database !== db) return@withLock null
+            val media = db.media().find(id)?.takeIf { it.owner == entryId && it.kind == MediaKind.PHOTO.name }
+            media?.let { withContext(Dispatchers.IO) { MediaStore.preview(db.media(), it, 240) } }
+        }
     }
 
     internal fun mediaSource(media: VaultMedia): (() -> MediaInput)? = database?.media()?.let { dao -> { MediaInput(dao, media) } }

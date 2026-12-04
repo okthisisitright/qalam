@@ -5,10 +5,13 @@ import android.os.SystemClock
 import android.text.style.StyleSpan
 import android.view.View
 import android.view.ViewGroup
+import android.view.Window
 import android.view.WindowManager
 import android.widget.EditText
+import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Rule
@@ -33,15 +36,26 @@ class VisualEvidenceTest {
     }
 
     private fun capture(name: String, expectedText: String) {
-        compose.onNodeWithText(expectedText, substring = false).assertIsDisplayed()
+        val expected = compose.onNodeWithText(expectedText, substring = false).assertIsDisplayed()
         compose.waitForIdle()
+        val view = (expected.fetchSemanticsNode().root as ViewRootForTest).view
         val instrumentation=InstrumentationRegistry.getInstrumentation()
         val directory=(InstrumentationRegistry.getArguments().getString("additionalTestOutputDir")?.let(::File)
             ?: File(instrumentation.targetContext.filesDir, "qalam-evidence")).apply { mkdirs() }
         val frame = CountDownLatch(1)
+        val secureWindows = mutableListOf<Window>()
+        var hasDialog = false
         compose.activityRule.scenario.onActivity {
-            it.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-            val decor = it.window.decorView
+            val dialog = generateSequence<View>(view) { child -> child.parent as? View }
+                .filterIsInstance<DialogWindowProvider>().firstOrNull()?.window
+            hasDialog = dialog != null
+            for (window in listOfNotNull(it.window, dialog).distinct()) {
+                if (window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0) {
+                    secureWindows += window
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                }
+            }
+            val decor = (dialog ?: it.window).decorView
             if (decor.isHardwareAccelerated) {
                 decor.viewTreeObserver.registerFrameCommitCallback { frame.countDown() }
             } else {
@@ -58,7 +72,9 @@ class VisualEvidenceTest {
                 val screen = instrumentation.uiAutomation.takeScreenshot()
                 if (screen != null) {
                     try {
-                        if (hasVisibleContent(screen)) {
+                        val centerVisible = !hasDialog ||
+                            screen.getPixel(screen.width / 2, screen.height / 2) and 0x00ffffff != 0
+                        if (centerVisible && hasVisibleContent(screen)) {
                             File(directory, "$name.png").outputStream().use {
                                 check(screen.compress(Bitmap.CompressFormat.PNG, 100, it))
                             }
@@ -72,7 +88,9 @@ class VisualEvidenceTest {
             }
             error("No rendered screenshot for $name")
         } finally {
-            compose.activityRule.scenario.onActivity { it.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE) }
+            compose.activityRule.scenario.onActivity {
+                secureWindows.forEach { it.addFlags(WindowManager.LayoutParams.FLAG_SECURE) }
+            }
         }
     }
 
