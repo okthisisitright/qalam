@@ -44,12 +44,16 @@ data class Entry(
     val tags: String = "",
     @ColumnInfo(defaultValue = "''") val document: String = "",
     val letterOpenDate: String? = null,
-    val coverPhotoId: String? = null
+    val coverPhotoId: String? = null,
+    val kind: String? = null,
 )
 
 private const val ENTRY_PREVIEW = "id,title,substr(body,1,240) AS body,journalDate,createdAt,modifiedAt," +
-    "favorite,archived,deletedAt,mood,tags,'' AS document,letterOpenDate,coverPhotoId"
+    "favorite,archived,deletedAt,mood,tags,'' AS document,letterOpenDate,coverPhotoId,kind"
 private const val ACTIVE_ENTRY = "deletedAt IS NULL AND archived = 0"
+internal const val NOTE = "note"
+internal const val GRATITUDE = "gratitude"
+private const val GRATITUDE_ENTRY = ACTIVE_ENTRY + " AND (kind IS NULL OR kind = '" + GRATITUDE + "')"
 
 data class JournalDay(val journalDate: String, val count: Int)
 
@@ -69,13 +73,13 @@ interface Entries {
     @Query("SELECT " + ENTRY_PREVIEW + " FROM entries WHERE " + ACTIVE_ENTRY +
         " AND journalDate < :yearStart AND substr(journalDate, 6) = :monthAndDay ORDER BY journalDate DESC, modifiedAt DESC, id LIMIT 3")
     fun onThisDay(yearStart: String, monthAndDay: String): Flow<List<Entry>>
-    @Query("SELECT journalDate, COUNT(*) AS count FROM entries WHERE " + ACTIVE_ENTRY +
+    @Query("SELECT journalDate, COUNT(*) AS count FROM entries WHERE " + GRATITUDE_ENTRY +
         " AND journalDate BETWEEN :first AND :last GROUP BY journalDate")
     fun month(first: String, last: String): Flow<List<JournalDay>>
-    @Query("SELECT " + ENTRY_PREVIEW + " FROM entries WHERE " + ACTIVE_ENTRY +
+    @Query("SELECT " + ENTRY_PREVIEW + " FROM entries WHERE " + GRATITUDE_ENTRY +
         " AND journalDate = :date ORDER BY modifiedAt DESC, id LIMIT :limit")
     fun day(date: String, limit: Int): Flow<List<Entry>>
-    @Query("SELECT * FROM entries WHERE " + ACTIVE_ENTRY +
+    @Query("SELECT * FROM entries WHERE " + GRATITUDE_ENTRY +
         " AND journalDate = :date ORDER BY modifiedAt DESC, id LIMIT 1")
     suspend fun latestForDay(date: String): Entry?
     @Query("""
@@ -149,7 +153,7 @@ interface Entries {
     suspend fun purge(id: String)
 }
 
-@Database(entities = [Entry::class, Revision::class, VaultMedia::class, MediaChunk::class, VaultOptions::class], version = 6, exportSchema = false)
+@Database(entities = [Entry::class, Revision::class, VaultMedia::class, MediaChunk::class, VaultOptions::class], version = 7, exportSchema = false)
 abstract class JournalDatabase : RoomDatabase() {
     abstract fun entries(): Entries
     abstract fun media(): MediaDao
@@ -398,6 +402,10 @@ class Vault(private val context: Context, private val testNamespace: String? = n
             }, object : Migration(5, 6) {
                 override fun migrate(db: SupportSQLiteDatabase) {
                     db.execSQL("ALTER TABLE entries ADD COLUMN coverPhotoId TEXT")
+                }
+            }, object : Migration(6, 7) {
+                override fun migrate(db: SupportSQLiteDatabase) {
+                    db.execSQL("ALTER TABLE entries ADD COLUMN kind TEXT")
                 }
             })
         if (staging) builder.setJournalMode(RoomDatabase.JournalMode.TRUNCATE)

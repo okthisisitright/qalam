@@ -4,6 +4,7 @@ import android.app.Application
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.SystemClock
+import android.util.LruCache
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.room.withTransaction
@@ -23,7 +24,7 @@ import java.security.MessageDigest
 import javax.crypto.Cipher
 import java.util.UUID
 
-enum class Route { DEMO, AUTH, SANCTUARY, EDITOR, MEMORIES, CALENDAR, DAY, SETTINGS, ENVIRONMENT, SILENCE, IMAGE }
+enum class Route { DEMO, AUTH, SANCTUARY, EDITOR, MEMORIES, CALENDAR, DAY, SETTINGS, ENVIRONMENT, IMAGE }
 enum class Environment { EVERGREEN, REVERIE }
 data class JournalState(
     val route: Route = Route.DEMO,
@@ -33,8 +34,6 @@ data class JournalState(
     val selected: Entry? = null,
     val origin: Route = Route.SANCTUARY,
     val environment: Environment = Environment.EVERGREEN,
-    val saving: Boolean = false,
-    val saveFailed: Boolean = false,
     val motion: Boolean = true,
     val restoring: Boolean = false,
     val preparingBackup: Boolean = false,
@@ -52,6 +51,9 @@ data class JournalState(
     val biometricEnabled: Boolean = false
 )
 
+internal data class WritingStatus(val saving: Boolean = false, val failed: Boolean = false)
+private data class EntryWrite(val entry: Entry, val body: WritingSnapshot? = null)
+
 class JournalModel(application: Application) : AndroidViewModel(application) {
     private val vault = Vault(application)
     private val prefs = application.getSharedPreferences("appearance", 0)
@@ -59,6 +61,11 @@ class JournalModel(application: Application) : AndroidViewModel(application) {
     private val entrance = Entrance(SystemClock::elapsedRealtime)
     private val _state = MutableStateFlow(JournalState(initialized = vault.initialized))
     val state = _state.asStateFlow()
+    private val _writingStatus = MutableStateFlow(WritingStatus())
+    internal val writingStatus = _writingStatus.asStateFlow()
+    private val previews = object : LruCache<Triple<String, String?, Int>, Bitmap>(12 * 1024 * 1024) {
+        override fun sizeOf(key: Triple<String, String?, Int>, value: Bitmap) = value.allocationByteCount
+    }
     private var database: JournalDatabase? = null
     private var revisionObserver:Job?=null
     private var photoObserver: Job? = null
@@ -69,10 +76,16 @@ class JournalModel(application: Application) : AndroidViewModel(application) {
     private val persistence = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var session = 0L
     private var pending = 0
-    private var bufferedEntry:Entry?=null
-    private var autosave:Job?=null
-    private var autosaveDeadline: Job? = null
-    private val failedSaves = mutableMapOf<String, Entry>()
+    private var stagedTitle: String? = null
+    private var bodyReader: (() -> WritingSnapshot)? = null
+    private var activeTitle: String? = null
+    private var activeBody: WritingSnapshot? = null
+    private var metadataDirty = false
+    private var autosave: Job? = null
+    private var firstDirtyAt = 0L
+    private var lastDirtyAt = 0L
+    private var editGeneration = 0L
+    private val failedSaves = mutableMapOf<String, EntryWrite>()
     private var warnAboutUnsavedWriting = false
     private var pendingExport: File? = null
     private var pendingRestore: Uri? = null
@@ -220,9 +233,15 @@ class JournalModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun lock() {
-        failedSaves.values.filter { it.id != bufferedEntry?.id }.forEach(::write)
+        val currentId = _state.value.selected?.id
+        val hadChanges = hasPendingEdits
+        failedSaves.values.toList().filter { !hadChanges || it.entry.id != currentId }.forEach { write(it.entry, it.body) }
         failedSaves.clear()
         flushBuffered()
+        activeTitle = null
+        activeBody = null
+        _writingStatus.value = WritingStatus()
+        previews.evictAll()
         session++
         pending = 0
         authTask?.cancel(); authTask = null
@@ -275,7 +294,7 @@ class JournalModel(application: Application) : AndroidViewModel(application) {
                 val full = access.withLock { find(db.entries()) }
                 if (epoch != session || _state.value.route != origin) return@launch
                 if (full != null && full.deletedAt == null) display(full, origin)
-                else if (date != null) create(date)
+                else if (date != null) create(date, GRATITUDE)
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (_: Exception) {
@@ -286,8 +305,11 @@ class JournalModel(application: Application) : AndroidViewModel(application) {
 
     private fun display(entry: Entry, origin: Route) {
         val draft = failedSaves[entry.id]
-        _state.value = _state.value.copy(origin = origin, route = Route.EDITOR, selected = draft ?: entry, error = null,
-            saveFailed = draft != null, revisions = emptyList(), editorEpoch = _state.value.editorEpoch + 1, photos = emptyList())
+        activeTitle = null
+        activeBody = draft?.body
+        _state.value = _state.value.copy(origin = origin, route = Route.EDITOR, selected = draft?.entry ?: entry, error = null,
+            revisions = emptyList(), editorEpoch = _state.value.editorEpoch + 1, photos = emptyList())
+        showWritingStatus()
         val db=database?:return;val epoch=session
         revisionObserver?.cancel()
         revisionObserver=viewModelScope.launch{observeVault { it.entries().revisions(entry.id) }.collect{ rows ->
@@ -299,63 +321,114 @@ class JournalModel(application: Application) : AndroidViewModel(application) {
         } }
     }
 
-    fun create(date: LocalDate = LocalDate.now()) {
+    fun createNote() = create(LocalDate.now(), NOTE)
+
+    private fun create(date: LocalDate, kind: String) {
         if (database == null) return
         val now = System.currentTimeMillis()
-        val row = Entry(UUID.randomUUID().toString(), journalDate = date.toString(), createdAt = now, modifiedAt = now)
+        val row = Entry(UUID.randomUUID().toString(), journalDate = date.toString(), createdAt = now, modifiedAt = now, kind = kind)
         display(row, _state.value.route)
         write(row)
     }
 
+    internal fun titleFor(entry: Entry): String = activeTitle ?: entry.title
+    internal fun bodyFor(entry: Entry): WritingSnapshot? =
+        activeBody.takeIf { _state.value.selected?.id == entry.id }
+
+    private val hasPendingEdits: Boolean get() = metadataDirty || stagedTitle != null || bodyReader != null
+
+    internal fun changeTitle(id: String, epoch: Int, title: String) {
+        if (epoch != _state.value.editorEpoch || !canEdit(id)) return
+        stagedTitle = title
+        queueCheckpoint()
+    }
+
+    internal fun writingChanged(id: String, epoch: Int, capture: () -> WritingSnapshot) {
+        if (epoch != _state.value.editorEpoch || !canEdit(id)) return
+        bodyReader = capture
+        queueCheckpoint()
+    }
+
+    private fun canEdit(id: String): Boolean =
+        database != null && _state.value.route == Route.EDITOR && _state.value.selected?.id == id
+
     fun change(id: String, update: (Entry) -> Entry) {
         val current = _state.value.selected ?: return
-        if (database == null || _state.value.route != Route.EDITOR || current.id != id) return
-        val next = update(current)
-        if (next == current) return
-        val updated = next.copy(modifiedAt = System.currentTimeMillis())
-        _state.value = _state.value.copy(selected = updated,saving=true)
-        bufferedEntry=updated
-        autosave?.cancel()
-        autosave=viewModelScope.launch{delay(180);flushBuffered()}
-        if (autosaveDeadline == null) autosaveDeadline = viewModelScope.launch {
-            delay(1_200)
+        if (!canEdit(id)) return
+        val updated = update(current)
+        if (updated == current) return
+        _state.value = _state.value.copy(selected = updated)
+        metadataDirty = true
+        queueCheckpoint()
+    }
+
+    private fun queueCheckpoint() {
+        editGeneration++
+        lastDirtyAt = SystemClock.uptimeMillis()
+        if (autosave != null) return
+        showWritingStatus()
+        firstDirtyAt = lastDirtyAt
+        autosave = viewModelScope.launch {
+            while (true) {
+                val due = minOf(lastDirtyAt + 520, firstDirtyAt + 1_600)
+                val remaining = due - SystemClock.uptimeMillis()
+                if (remaining <= 0) break
+                delay(remaining)
+            }
             flushBuffered()
         }
     }
 
-    private fun flushBuffered(){
-        val entry=bufferedEntry?:return
-        bufferedEntry=null
-        autosave?.cancel();autosave=null
-        autosaveDeadline?.cancel()
-        autosaveDeadline = null
-        write(entry)
+    private fun flushBuffered() {
+        if (!hasPendingEdits) return
+        val selected = _state.value.selected ?: return
+        stagedTitle?.let { activeTitle = it }
+        bodyReader?.let { activeBody = it() }
+        metadataDirty = false
+        stagedTitle = null
+        bodyReader = null
+        autosave?.cancel()
+        autosave = null
+        write(selected.copy(
+            title = titleFor(selected), body = activeBody?.text ?: selected.body,
+            modifiedAt = System.currentTimeMillis(),
+        ), activeBody)
+    }
+
+    private fun showWritingStatus() {
+        val next = WritingStatus(pending > 0 || hasPendingEdits, _state.value.selected?.id in failedSaves)
+        if (_writingStatus.value != next) _writingStatus.value = next
     }
 
     fun retrySave() {
         val entry = _state.value.selected ?: return
-        if (_state.value.route != Route.EDITOR || entry.id !in failedSaves) return
-        if (bufferedEntry?.id == entry.id) flushBuffered() else write(entry)
+        if (_state.value.route != Route.EDITOR) return
+        val failed = failedSaves[entry.id] ?: return
+        if (hasPendingEdits) flushBuffered() else write(failed.entry, failed.body)
     }
 
-    private fun write(entry: Entry) {
+    private fun write(entry: Entry, body: WritingSnapshot? = null) {
         val db = database ?: return
         val epoch = session
         pending++
-        _state.value = _state.value.copy(saving = true)
+        showWritingStatus()
         val retention = _state.value.options.revisionLimit
         persistence.launch {
             try {
-                access.withLock { db.entries().save(entry, retention) }
+                access.withLock {
+                    val updated = if (body == null) entry else withContext(Dispatchers.Default) {
+                        entry.copy(document = body.encode().formatting)
+                    }
+                    db.entries().save(updated, retention)
+                }
                 if (epoch == session) failedSaves.remove(entry.id)
             } catch (_: Exception) {
-                if (epoch == session) failedSaves[entry.id] = entry
+                if (epoch == session) failedSaves[entry.id] = EntryWrite(entry, body)
                 else warnAboutUnsavedWriting = true
             } finally {
                 if (epoch == session) {
                     pending--
-                    _state.value = _state.value.copy(saving = pending > 0 || bufferedEntry != null,
-                        saveFailed = _state.value.selected?.id in failedSaves)
+                    showWritingStatus()
                 }
             }
         }
@@ -363,13 +436,19 @@ class JournalModel(application: Application) : AndroidViewModel(application) {
 
     fun trash(entry: Entry) {
         flushBuffered()
-        write(entry.copy(deletedAt = System.currentTimeMillis()))
+        write(entry.copy(title = titleFor(entry), body = activeBody?.text ?: entry.body,
+            deletedAt = System.currentTimeMillis()), activeBody)
         if (_state.value.route == Route.EDITOR) back()
     }
 
     fun restore(entry: Entry) = changeMetadata { it.restoreEntry(entry.id) }
 
-    fun archive(entry: Entry) = changeMetadata { it.setArchived(entry.id, !entry.archived) }
+    fun archive(entry: Entry) {
+        val inEditor = canEdit(entry.id)
+        if (inEditor) flushBuffered()
+        changeMetadata { it.setArchived(entry.id, !entry.archived) }
+        if (inEditor) back()
+    }
 
     private fun changeMetadata(update: suspend (Entries) -> Unit) {
         val db = database ?: return
@@ -408,13 +487,14 @@ class JournalModel(application: Application) : AndroidViewModel(application) {
         val db = database ?: return
         flushBuffered()
         val now=System.currentTimeMillis()
-        val copy = entry.copy(id = UUID.randomUUID().toString(), createdAt = now, modifiedAt = now,
-            deletedAt = null, archived = false, coverPhotoId = null)
         val epoch = session
         val origin = _state.value.origin
         viewModelScope.launch {
             try {
                 val duplicate = access.withLock { db.withTransaction {
+                    val source = requireNotNull(db.entries().find(entry.id))
+                    val copy = source.copy(id = UUID.randomUUID().toString(), createdAt = now, modifiedAt = now,
+                        deletedAt = null, archived = false, coverPhotoId = null)
                     val media = db.media()
                     val photos = media.byOwner(entry.id)
                     require(media.totalBytes() + photos.sumOf { it.byteCount } <= MediaStore.TOTAL_LIMIT)
@@ -424,7 +504,7 @@ class JournalModel(application: Application) : AndroidViewModel(application) {
                     for(photo in photos) {
                         val id = UUID.randomUUID().toString()
                         media.insert(photo.copy(id = id, owner = copy.id)); media.copyChunks(photo.id, id)
-                        if (photo.id == entry.coverPhotoId) cover = id
+                        if (photo.id == source.coverPhotoId) cover = id
                     }
                     cover?.let { db.entries().setCover(copy.id, it) }
                     copy.copy(coverPhotoId = cover)
@@ -444,6 +524,7 @@ class JournalModel(application: Application) : AndroidViewModel(application) {
         if(current.id!=revision.entryId||_state.value.route!=Route.EDITOR)return
         flushBuffered()
         val epoch=session
+        val generation = editGeneration
         viewModelScope.launch {
             try{
                 val restored = access.withLock {
@@ -451,7 +532,12 @@ class JournalModel(application: Application) : AndroidViewModel(application) {
                     val earlier = requireNotNull(db.entries().revision(revision.id, current.id))
                     db.entries().restoreRevision(saved, earlier, _state.value.options.revisionLimit)
                 }
-                if(epoch==session&&_state.value.selected?.id==restored.id)_state.value=_state.value.copy(selected=restored,notice="Revision restored.",editorEpoch=_state.value.editorEpoch+1)
+                if (epoch == session && generation == editGeneration && _state.value.selected?.id == restored.id) {
+                    activeTitle = null
+                    activeBody = null
+                    _state.value = _state.value.copy(selected = restored, notice = "Revision restored.",
+                        editorEpoch = _state.value.editorEpoch + 1)
+                }
             }catch(_:Exception){if(epoch==session)_state.value=_state.value.copy(error="Could not restore the previous revision.")}
         }
     }
@@ -470,7 +556,7 @@ class JournalModel(application: Application) : AndroidViewModel(application) {
         Route.IMAGE -> navigate(Route.EDITOR)
         Route.DAY -> navigate(Route.CALENDAR)
         Route.ENVIRONMENT -> navigate(Route.SETTINGS)
-        Route.MEMORIES, Route.CALENDAR, Route.SETTINGS, Route.SILENCE -> navigate(Route.SANCTUARY)
+        Route.MEMORIES, Route.CALENDAR, Route.SETTINGS -> navigate(Route.SANCTUARY)
         else -> lock()
     }
 
@@ -601,18 +687,24 @@ class JournalModel(application: Application) : AndroidViewModel(application) {
 
     suspend fun mediaBitmap(media: VaultMedia, target: Int): Bitmap? {
         val db = database ?: return null
-        return access.withLock { withContext(Dispatchers.IO) { runCatching { MediaStore.preview(db.media(), media, target) }.getOrNull() } }
+        val key = Triple(media.id, media.owner, target)
+        previews.get(key)?.let { return it }
+        return access.withLock {
+            if (database !== db) return@withLock null
+            previews.get(key)?.let { return@withLock it }
+            val image = withContext(Dispatchers.IO) { runCatching { MediaStore.preview(db.media(), media, target) }.getOrNull() }
+            image?.takeIf { database === db }?.also { previews.put(key, it) }
+        }
     }
 
     suspend fun coverBitmap(id: String, entryId: String): Bitmap? {
         val db = database ?: return null
-        return access.withLock {
+        previews.get(Triple(id, entryId, 240))?.let { return it }
+        val media = access.withLock {
             if (database !== db) return@withLock null
-            val media = db.media().find(id)?.takeIf { it.owner == entryId && it.kind == MediaKind.PHOTO.name }
-            media?.let {
-                withContext(Dispatchers.IO) { runCatching { MediaStore.preview(db.media(), it, 240) }.getOrNull() }
-            }
+            db.media().find(id)?.takeIf { it.owner == entryId && it.kind == MediaKind.PHOTO.name }
         }
+        return media?.let { mediaBitmap(it, 240) }
     }
 
     internal fun mediaSource(media: VaultMedia): (() -> MediaInput)? = database?.media()?.let { dao -> { MediaInput(dao, media) } }

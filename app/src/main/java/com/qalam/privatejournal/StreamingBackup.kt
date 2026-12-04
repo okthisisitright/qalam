@@ -67,7 +67,7 @@ internal object BackupEnvelope {
 }
 
 internal object StreamingBackup {
-    private const val SCHEMA = 3
+    private const val SCHEMA = 4
     private const val MAX_RECORDS = 100_000
     private const val FIELD_LIMIT = 2 * 1024 * 1024
     private const val END = 0x51414c4d
@@ -214,11 +214,12 @@ internal object StreamingBackup {
     private fun DataOutputStream.entry(e: Entry) {
         text(e.id); text(e.title); text(e.body); text(e.journalDate); writeLong(e.createdAt); writeLong(e.modifiedAt)
         writeBoolean(e.favorite); writeBoolean(e.archived); writeBoolean(e.deletedAt != null); e.deletedAt?.let(::writeLong)
-        text(e.mood); text(e.tags); text(e.document); optional(e.letterOpenDate); optional(e.coverPhotoId)
+        text(e.mood); text(e.tags); text(e.document); optional(e.letterOpenDate); optional(e.coverPhotoId); optional(e.kind)
     }
     private fun DataInputStream.entry(schema: Int) = Entry(uuid(), text(), text(), date(), time(), time(), readBoolean(), readBoolean(),
         if (readBoolean()) time() else null, text(), text(), text(), optional()?.let(::date),
-        if (schema >= 3) optional()?.let(::uuid) else null)
+        if (schema >= 3) optional()?.let(::uuid) else null,
+        if (schema >= 4) optional()?.also { require(it == NOTE || it == GRATITUDE) } else null)
     private fun DataOutputStream.revision(r: Revision) {
         text(r.id); text(r.entryId); writeLong(r.recordedAt); text(r.title); text(r.body); text(r.document)
         text(r.journalDate); text(r.mood); text(r.tags); optional(r.letterOpenDate)

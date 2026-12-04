@@ -21,3 +21,10 @@ All five supplied images were visually inspected as a contact sheet. The reposit
 The original `assets/logo/logo_and_iconvector_transparent.png` is untouched (1787 × 880 RGBA). The two separated, trimmed RGBA raster elements are `app/src/main/res/drawable-nodpi/qalam_emblem.png` (834 × 831) and `qalam_calligraphy.png` (648 × 673). Neither is asserted to be a vector. The emblem is the Android launcher icon and appears on Qalam’s private screens. Crops preserve original artwork and alpha.
 
 The first implementation's procedural scaffold has been superseded by original art-directed raster landscapes: `evergreen_art.webp` is an open spring meadow and mountain atmosphere, while `reverie_art.webp` is a pastel shoreline and sunset. Both were generated for this product, visually inspected independently, and compressed locally to 941 × 1672 WebP resources. The landscapes appear in the gratitude card, environment previews and Quiet time.
+
+
+## 0.5 refinement
+
+The green layered reference informed depth around controls and the month surface. The flower-gradient study informed restrained color variation and soft art edges. Reflect informed the flat archive rows and the editorial date typography. The peach-and-green calendar informed the month surface and marked days. The blue/pink screens remain the basis for Journal’s gradient, the greeting and the asymmetric image.
+
+The dashboard-like card rows, repeated surface borders and oversized editor frame were prominent in the 0.4 emulator evidence. The 0.5 layouts use one natural reading order per screen and keep main actions close to the text they affect.

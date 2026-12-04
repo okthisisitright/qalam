@@ -28,8 +28,14 @@ run_profile() {
         tee "$report/$mode.txt"
     grep -q 'OK (1 test)' "$report/$mode.txt"
 }
-run_profile measure
+adb logcat -c
+if ! run_profile measure; then
+    adb logcat -d > "$report/emulator-log.txt"
+    exit 1
+fi
 adb logcat -d -s QalamProfile:I > "$report/frame-times.txt"
+adb push app/src/main/res/drawable-nodpi/reverie_art.webp /sdcard/Download/qalam-synthetic-art.webp
+adb shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Download/qalam-synthetic-art.webp
 adb shell rm -f "$recording"
 adb shell screenrecord --time-limit 85 --bit-rate 4500000 "$recording" &
 recorder=$!
@@ -39,4 +45,7 @@ stop_recording() {
     adb pull "$recording" "$report/qalam-motion.mp4" || true
 }
 trap stop_recording EXIT
-run_profile record
+if ! run_profile record; then
+    adb logcat -d > "$report/recording-log.txt"
+    exit 1
+fi

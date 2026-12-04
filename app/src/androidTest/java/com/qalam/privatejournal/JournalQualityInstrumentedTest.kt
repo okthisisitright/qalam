@@ -52,6 +52,8 @@ class JournalQualityInstrumentedTest {
                 Entry(UUID.randomUUID().toString(), "Synthetic item $index", "Short synthetic journal body", "2025-01-01", index.toLong(), index.toLong())
             }
             dao.putAll(fixtures+longEntry)
+            dao.put(Entry(UUID.randomUUID().toString(), "Personal note", journalDate = "2024-02-29",
+                createdAt = 3, modifiedAt = 3, kind = NOTE))
             val start=System.nanoTime()
             val page=dao.archive("", "All", "Newest", 120).first()
             val search=dao.archive(needle,"Favorites","Newest",120).first()
@@ -67,7 +69,7 @@ class JournalQualityInstrumentedTest {
             assertTrue(dao.month("2024-02-01", "2024-02-29").first().isEmpty())
             val output=InstrumentationRegistry.getArguments().getString("additionalTestOutputDir")
             if(output!=null) File(output,"archive-measurement.txt").apply { parentFile?.mkdirs() }.writeText(
-                "Android emulator: first 120 rows and encrypted search across 2,501 entries, combined: $milliseconds ms\n")
+                "Android emulator: first 120 rows and encrypted search across 2,502 entries, combined: $milliseconds ms\n")
         } finally {
             db.close()
             context.deleteDatabase("journal-$ns.db")

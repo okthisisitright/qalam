@@ -120,7 +120,7 @@ class VisualEvidenceTest {
         compose.onNodeWithText("‹ Back").performClick()
         compose.onNodeWithText("Memories",substring=false).performClick()
         capture("05-memories", "Search your journal")
-        compose.onNodeWithText("‹ Sanctuary").performClick()
+        compose.onNodeWithText("Journal", substring = false).performClick()
         compose.onNodeWithText("Calendar",substring=false).performClick()
         capture("06-calendar", "Today")
         val today = java.time.LocalDate.now()

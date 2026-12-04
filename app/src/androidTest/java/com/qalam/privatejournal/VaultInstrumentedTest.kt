@@ -7,6 +7,7 @@ import android.security.keystore.KeyProperties
 import android.util.Base64
 import androidx.room.Room
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.first
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -83,13 +84,15 @@ class VaultInstrumentedTest {
             vault.create(password.toCharArray()).useDatabase { db ->
                 db.entries().put(entry)
                 db.openHelper.writableDatabase.apply {
+                    execSQL("ALTER TABLE entries DROP COLUMN kind")
                     execSQL("ALTER TABLE entries DROP COLUMN coverPhotoId")
                     version = 5
                 }
             }
             vault.unlock(password.toCharArray()).useDatabase { db ->
                 assertEquals(entry, db.entries().find(entry.id))
-                assertEquals(6, db.openHelper.writableDatabase.version)
+                assertEquals(7, db.openHelper.writableDatabase.version)
+                assertEquals(listOf(entry.id), db.entries().day(entry.journalDate, 5).first().map(Entry::id))
                 assertFalse(db.entries().hasInvalidCovers())
             }
         } finally {

@@ -4,6 +4,11 @@ import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.horizontalScroll
@@ -24,8 +29,11 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 
 @Composable
 internal fun AttachmentStrip(photos: List<VaultMedia>, model: JournalModel, accent: Color, add: () -> Unit,
@@ -34,7 +42,7 @@ internal fun AttachmentStrip(photos: List<VaultMedia>, model: JournalModel, acce
         item { TextButton(onClick = add, enabled = photos.size < MediaStore.PHOTO_COUNT_LIMIT) { Text("Add photo", color = accent) } }
         items(photos, key = { it.id }) { photo ->
             Box(shared(photo.id).size(56.dp).clip(RoundedCornerShape(9.dp)).background(accent.copy(alpha = .13f))
-                .clickable(onClickLabel = "Open photo") { model.showImage(photo) }, contentAlignment = Alignment.Center) {
+                .pressable(label = "Open photo") { model.showImage(photo) }, contentAlignment = Alignment.Center) {
                 val bitmap by produceState<Bitmap?>(null, photo.id) { value = model.mediaBitmap(photo, 160) }
                 if (bitmap == null) Text("Photo", fontSize = 11.sp) else Image(requireNotNull(bitmap).asImageBitmap(), photo.label, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
             }
@@ -43,39 +51,84 @@ internal fun AttachmentStrip(photos: List<VaultMedia>, model: JournalModel, acce
 }
 
 @Composable
-internal fun PrivateImageViewer(photo: VaultMedia, isCover: Boolean, model: JournalModel, ink: Color, paper: Color, error: String?, shared: Modifier) {
+internal fun PrivateImageViewer(
+    photo: VaultMedia, isCover: Boolean, model: JournalModel, ink: Color, paper: Color,
+    error: String?, shared: Modifier, motion: Boolean,
+) {
     var confirming by remember(photo.id) { mutableStateOf(false) }
+    var actions by remember(photo.id) { mutableStateOf(false) }
     var loaded by remember(photo.id) { mutableStateOf(false) }
+    val thumb by produceState<Bitmap?>(null, photo.id) { value = model.mediaBitmap(photo, 160) }
     val bitmap by produceState<Bitmap?>(null, photo.id) { value = model.mediaBitmap(photo, 1500); loaded = true }
     var zoom by remember(photo.id) { mutableFloatStateOf(1f) }
     var pan by remember(photo.id) { mutableStateOf(Offset.Zero) }
+    var displacement by remember(photo.id) { mutableFloatStateOf(0f) }
+    var bounce by remember(photo.id) { mutableStateOf<Job?>(null) }
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val releaseDistance = with(density) { 110.dp.toPx() }
+    val flingDistance = with(density) { 22.dp.toPx() }
+    val releaseVelocity = with(density) { 880.dp.toPx() }
     val gesture = rememberTransformableState { scale, shift, _ ->
         zoom = (zoom * scale).coerceIn(1f, 4f)
         pan = if (zoom <= 1f) Offset.Zero else pan + shift
     }
-    Column(Modifier.fillMaxSize().background(paper).safeDrawingPadding().padding(14.dp)) {
+    val drag = rememberDraggableState { displacement = (displacement + it).coerceAtLeast(0f) }
+    Column(Modifier.fillMaxSize().background(paper).safeDrawingPadding().padding(horizontal = 15.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             TextButton(model::back) { Text("‹ Entry", color = ink) }
-            Text(photo.label, color = ink)
-            TextButton({ confirming = true }) { Text("Remove", color = ink) }
+            Text(photo.label, color = ink, modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
+                maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            Box {
+                TextButton({ actions = true }) { Text("More", color = ink) }
+                DropdownMenu(actions, { actions = false }, containerColor = paper) {
+                    DropdownMenuItem(
+                        text = { Text(if (isCover) "Remove as cover" else "Use as cover") },
+                        enabled = bitmap != null, onClick = { actions = false; model.toggleCover(photo) },
+                    )
+                    DropdownMenuItem(text = { Text("Remove photo") }, onClick = { actions = false; confirming = true })
+                }
+            }
         }
-        Box(shared.weight(1f).fillMaxWidth().clipToBounds().transformable(gesture), contentAlignment = Alignment.Center) {
-            bitmap?.let { Image(it.asImageBitmap(), photo.label, Modifier.fillMaxSize().graphicsLayer {
-                scaleX = zoom; scaleY = zoom
+        Box(
+            shared.weight(1f).fillMaxWidth().clipToBounds()
+                .transformable(gesture, canPan = { zoom > 1f })
+                .draggable(
+                    drag, Orientation.Vertical, enabled = zoom <= 1f,
+                    onDragStarted = { bounce?.cancel() },
+                    onDragStopped = { velocity ->
+                        if (displacement > releaseDistance || (displacement > flingDistance && velocity > releaseVelocity)) {
+                            model.back()
+                        } else if (motion) {
+                            bounce = scope.launch {
+                                animate(displacement, 0f, animationSpec = spring(.88f, 460f)) { value, _ -> displacement = value }
+                            }
+                        } else {
+                            displacement = 0f
+                        }
+                    },
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            val current = bitmap ?: thumb
+            if (current != null) Image(current.asImageBitmap(), photo.label, Modifier.fillMaxSize().graphicsLayer {
+                val retreat = if (motion) (displacement / size.height.coerceAtLeast(1f)).coerceIn(0f, 1f) else 0f
+                scaleX = zoom * (1f - retreat * .35f)
+                scaleY = scaleX
                 translationX = pan.x.coerceIn(-size.width * (zoom - 1) / 2, size.width * (zoom - 1) / 2)
-                translationY = pan.y.coerceIn(-size.height * (zoom - 1) / 2, size.height * (zoom - 1) / 2)
-            }, contentScale = ContentScale.Fit) } ?: Text(if(loaded) "This photo could not be decoded." else "Preparing photo…", color = ink)
+                translationY = pan.y.coerceIn(-size.height * (zoom - 1) / 2, size.height * (zoom - 1) / 2) +
+                    if (motion) displacement else 0f
+            }, contentScale = ContentScale.Fit)
+            else if (loaded) Text("This photo could not be decoded.", color = ink)
         }
         if (zoom > 1f) TextButton({ zoom = 1f; pan = Offset.Zero }, Modifier.align(Alignment.CenterHorizontally)) { Text("Reset zoom") }
-        TextButton({ model.toggleCover(photo) }, Modifier.align(Alignment.CenterHorizontally), enabled = bitmap != null) {
-            Text(if (isCover) "Remove as cover" else "Use as cover", color = ink)
-        }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     }
-    if(confirming) AlertDialog(onDismissRequest={confirming=false},title={Text("Remove this photo?")},
-        text={Text("This removes the attachment from the current entry. Existing backup files are unchanged.")},
-        confirmButton={TextButton({confirming=false; model.removeMedia(photo)}) { Text("Remove photo") }},
-        dismissButton={TextButton({confirming=false}) { Text("Cancel") }})
+    if (confirming) AlertDialog(
+        onDismissRequest = { confirming = false }, title = { Text("Remove this photo?") },
+        confirmButton = { TextButton({ confirming = false; model.removeMedia(photo) }) { Text("Remove photo") } },
+        dismissButton = { TextButton({ confirming = false }) { Text("Cancel") } },
+    )
 }
 
 @Composable
@@ -96,7 +149,7 @@ internal fun PersonalControls(state: JournalState, model: JournalModel, accent: 
         model.configure { it.copy(motionLevel = choice) }
     }
     HorizontalDivider(Modifier.padding(vertical = 14.dp))
-    Text("Writing studio", fontSize = 20.sp)
+    Text("Writing", style = MaterialTheme.typography.titleLarge)
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         listOf("literary" to "Literary", "sans" to "Sans", "system" to "System").forEach { (key, label) ->
             FilterChip(options.writingFont == key, {model.configure { it.copy(writingFont = key) }}, { Text(label) })
@@ -104,31 +157,12 @@ internal fun PersonalControls(state: JournalState, model: JournalModel, accent: 
     }
     PreferenceSlider("Text size",options.writingSize,14..30) { value -> model.configure { it.copy(writingSize=value) } }
     PreferenceSlider("Line spacing",options.writingSpacing,110..200) { value -> model.configure { it.copy(writingSpacing=value) } }
-    HorizontalDivider(Modifier.padding(vertical = 14.dp))
-    Text("Ambient sound", fontSize = 20.sp)
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        listOf("off" to "Off", "rain" to "Rain", "wind" to "Wind").forEach { (key, label) ->
-            FilterChip(options.sound == key, {model.configure { it.copy(sound = key) }}, { Text(label) })
-        }
-    }
-    Text("Optional and offline. Stops when you lock or leave Qalam.", color = muted, fontSize = 13.sp)
-    TextButton({ pick(MediaKind.AUDIO) }, enabled = !state.busy) { Text("Import ambient audio", color = accent) }
-    state.imports.filter { it.kind == MediaKind.AUDIO.name }.forEachIndexed { index, media ->
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            TextButton({ model.configure { it.copy(sound = media.id) } }) { Text("Recording ${index + 1}${if (options.sound == media.id) " · active" else ""}", color=accent) }
-            if(options.sound != media.id) TextButton({model.removeMedia(media)}) { Text("Remove", color=muted) }
-        }
-    }
-    PreferenceSlider("Volume", options.volume, 0..100) { value -> model.configure { it.copy(volume=value) } }
-    HorizontalDivider(Modifier.padding(vertical = 14.dp))
     OptionRow("Lock if idle", options.idleMinutes, listOf(0 to "Off", 5 to "5 min", 15 to "15 min", 30 to "30 min")) { minutes ->
         model.configure { it.copy(idleMinutes = minutes) }
     }
-    Text("Leaving the app always locks the vault immediately.",color=muted,fontSize=13.sp)
     OptionRow("Revisions retained per entry", options.revisionLimit, listOf(10 to "10", 25 to "25", 50 to "50")) { count ->
         model.configure { it.copy(revisionLimit = count) }
     }
-    Text("Applies when new revisions are saved.",color=muted,fontSize=13.sp)
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
         Text("Show On this day", color = muted, modifier = Modifier.weight(1f))
         Switch(options.onThisDay, { enabled -> model.configure { it.copy(onThisDay = enabled) } })

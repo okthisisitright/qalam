@@ -4,7 +4,6 @@ import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.os.SystemClock
 import android.animation.ValueAnimator
 import android.graphics.Bitmap
 import android.view.WindowManager
@@ -20,14 +19,13 @@ import androidx.fragment.app.FragmentActivity
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -43,6 +41,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.TextStyle
@@ -54,6 +53,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -61,21 +61,19 @@ import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.delay
+import kotlin.math.roundToInt
 
 class MainActivity : FragmentActivity() {
     private val model: JournalModel by viewModels()
     private var prompt: BiometricPrompt? = null
-    private lateinit var audio: AmbientPlayer
     private val idleHandler = Handler(Looper.getMainLooper())
     private val idleLock = Runnable { model.lock() }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        audio = AmbientPlayer(this, model)
         setContent {
             val state by model.state.collectAsStateWithLifecycle()
-            LaunchedEffect(state.route, state.options.sound, state.options.volume, state.imports) { audio.update(state) }
-            LaunchedEffect(state.route, state.options.idleMinutes, state.saving) { resetIdleLock() }
+            LaunchedEffect(state.route, state.options.idleMinutes) { resetIdleLock() }
             val exportPicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream"), model::writeExport)
             val importPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument(), model::selectBackup)
             val mediaPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument(), model::selectMedia)
@@ -140,14 +138,13 @@ class MainActivity : FragmentActivity() {
     override fun onUserInteraction() { super.onUserInteraction(); resetIdleLock() }
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        audio.stop()
         model.lock()
     }
     override fun onPause() {
-        idleHandler.removeCallbacks(idleLock); audio.stop(); model.lock()
+        idleHandler.removeCallbacks(idleLock); model.lock()
         prompt?.cancelAuthentication(); prompt = null; super.onPause()
     }
-    override fun onDestroy() { idleHandler.removeCallbacks(idleLock); audio.stop(); super.onDestroy() }
+    override fun onDestroy() { idleHandler.removeCallbacks(idleLock); super.onDestroy() }
 }
 
 @OptIn(ExperimentalTextApi::class)
@@ -157,6 +154,7 @@ private val QalamSans = FontFamily(
     Font(R.font.qalam_sans, FontWeight.SemiBold, variationSettings = FontVariation.Settings(FontVariation.weight(600))),
     Font(R.font.qalam_sans, FontWeight.Bold, variationSettings = FontVariation.Settings(FontVariation.weight(700)))
 )
+private val EditorialSerif = FontFamily(Font(R.font.literata))
 private data class ArchiveFilter(val query: String = "", val mode: String = "All", val sort: String = "Newest", val limit: Int = 120)
 private val QalamTypography = Typography(
     displayLarge = TextStyle(fontFamily = QalamSans, fontSize = 44.sp, lineHeight = 47.sp, fontWeight = FontWeight.Bold, letterSpacing = (-1.4).sp),
@@ -234,7 +232,7 @@ private fun palette(theme: Environment) = when (theme) {
     var replace by remember { mutableStateOf(false) }
     val p = palette(Environment.EVERGREEN)
     Box(Modifier.fillMaxSize().background(p.paper)) {
-        GratitudeBackdrop(mint = false, Modifier.matchParentSize())
+        ScreenAtmosphere(Route.AUTH, p, false, Modifier.matchParentSize())
         Column(Modifier.safeDrawingPadding().imePadding().verticalScroll(rememberScrollState()).padding(30.dp),
             horizontalAlignment = Alignment.Start) {
             TextButton(onClick = back) { Text("‹ Back", color = p.accent) }
@@ -296,14 +294,15 @@ private fun palette(theme: Environment) = when (theme) {
     Text(text, color = p.ink, style = MaterialTheme.typography.headlineLarge)
 
 @Composable internal fun Action(label: String, p: Palette, enabled: Boolean = true, motion: Boolean = true, onClick: () -> Unit) {
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val scale by animateFloatAsState(if (pressed && motion) .975f else 1f,
-        animationSpec = if (motion) spring(dampingRatio = .9f, stiffness = 700f) else snap(), label = "press")
-    Button(onClick = onClick, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).graphicsLayer { scaleX = scale; scaleY = scale },
-        colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.paper),
-        shape = RoundedCornerShape(28.dp), interactionSource = interaction, enabled = enabled) {
-        Text(label, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+    val shape = RoundedCornerShape(26.dp)
+    CompositionLocalProvider(LocalJournalMotion provides (motion && LocalJournalMotion.current)) {
+        Box(
+            Modifier.fillMaxWidth().heightIn(min = 52.dp).pressable(enabled = enabled, onClick = onClick)
+                .clip(shape).background(p.accent.copy(alpha = if (enabled) 1f else .38f)).padding(horizontal = 16.dp, vertical = 9.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(label, style = MaterialTheme.typography.labelLarge, color = p.paper)
+        }
     }
 }
 
@@ -335,209 +334,200 @@ private fun palette(theme: Environment) = when (theme) {
 }
 
 @OptIn(ExperimentalSharedTransitionApi::class)
-@Composable private fun SanctuaryApp(state: JournalState, model: JournalModel, p: Palette, motion: Boolean,
+@Composable private fun SanctuaryApp(
+    state: JournalState, model: JournalModel, p: Palette, motion: Boolean,
     exportBackup: (CharArray) -> Unit, importBackup: () -> Unit,
-    pickMedia: (MediaKind) -> Unit, enrollBiometric: (CharArray) -> Unit, exportText: () -> Unit) {
+    pickMedia: (MediaKind) -> Unit, enrollBiometric: (CharArray) -> Unit, exportText: () -> Unit,
+) {
     val custom = state.imports.firstOrNull { it.id == state.options.wallpaper }
-    val artwork by produceState<Bitmap?>(null, custom?.id) {
-        value = null
-        value = custom?.let { model.mediaBitmap(it, 1100) }
+    val artwork by produceState<Bitmap?>(null, custom?.id, state.route == Route.SANCTUARY) {
+        if (state.route == Route.SANCTUARY && custom != null) value = model.mediaBitmap(custom, 380)
+        else if (custom == null) value = null
     }
-    val drift = motion && state.options.motion && state.options.graphics != "quiet"
-    val cinematic = state.options.graphics == "cinematic"
+    val homeScroll = rememberScrollState()
+    val calendarScroll = rememberScrollState()
     val archiveScroll = rememberLazyListState()
     var calendarMonth by remember { mutableStateOf(YearMonth.from(state.calendarDay)) }
     var calendarSelection by remember { mutableStateOf(state.calendarDay) }
     var archiveFilter by remember { mutableStateOf(ArchiveFilter()) }
     var archiveRows by remember { mutableStateOf<List<Entry>>(emptyList()) }
     LaunchedEffect(state.route, archiveFilter) {
-        if(state.route == Route.MEMORIES) {
-            if(archiveFilter.query.isNotEmpty()) delay(160)
-            model.browse(archiveFilter.query,archiveFilter.mode,archiveFilter.sort,archiveFilter.limit).collect { archiveRows = it }
+        if (state.route == Route.MEMORIES) {
+            if (archiveFilter.query.isNotEmpty()) delay(160)
+            model.browse(archiveFilter.query, archiveFilter.mode, archiveFilter.sort, archiveFilter.limit).collect { archiveRows = it }
         }
     }
     LaunchedEffect(archiveFilter.mode, archiveFilter.sort, archiveFilter.query) { archiveScroll.scrollToItem(0) }
-    SharedTransitionLayout {
-        PrivateNavigation(state.route, motion, state.origin) { route ->
-            val visible = this
-            Surface(Modifier.fillMaxSize(), color = p.paper, contentColor = p.ink) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-                    if (route != Route.IMAGE && route != Route.ENVIRONMENT && route != Route.SILENCE) {
-                        GratitudeBackdrop(mint = route == Route.CALENDAR || route == Route.DAY, Modifier.matchParentSize())
-                    }
-                    Column(
-                        Modifier.widthIn(max = 540.dp).fillMaxSize()
-                            .then(if (route.hasJournalTabs) Modifier.safeDrawingPadding() else Modifier),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Box(Modifier.weight(1f).fillMaxWidth()) {
+
+    val dockRoute = remember { mutableStateOf(Route.SANCTUARY) }
+    SideEffect { if (state.route.hasJournalTabs) dockRoute.value = state.route }
+    val dockVisibility = animateFloatAsState(if (state.route.hasJournalTabs) 1f else 0f,
+        if (motion) spring(.99f, 540f) else snap(), label = "dock visibility")
+
+    CompositionLocalProvider(LocalJournalMotion provides motion) {
+        Surface(Modifier.fillMaxSize(), color = p.paper, contentColor = p.ink) {
+            Box(Modifier.fillMaxSize().clipToBounds(), contentAlignment = Alignment.TopCenter) {
+                ScreenAtmosphere(state.route, p, motion, Modifier.matchParentSize())
+                SharedTransitionLayout(Modifier.widthIn(max = 560.dp).fillMaxSize()) {
+                    val share = this
+                    PrivateNavigation(state.route, motion, state.origin, Modifier.fillMaxSize()) { route ->
+                        val visibility = this
+                        val page = if (route.hasJournalTabs) Modifier.safeDrawingPadding().padding(bottom = 76.dp) else Modifier
+                        @Composable fun match(id: String): Modifier = with(share) {
+                            if (motion) Modifier.sharedBounds(
+                                rememberSharedContentState(id), visibility,
+                                boundsTransform = { _, _ -> spring(.93f, 490f) },
+                            ) else Modifier
+                        }
+                        Box(Modifier.fillMaxSize().then(page)) {
                             when (route) {
-                                Route.SANCTUARY -> GratitudeHome(state, p, model, motion, artwork) { entry ->
-                                    val shared = if (motion) Modifier.sharedBounds(rememberSharedContentState("entry-${entry.id}"), visible) else Modifier
-                                    EntryRow(entry, p, shared, model) { model.open(entry) }
+                                Route.SANCTUARY -> GratitudeHome(state, p, model, motion, artwork, homeScroll) { entry ->
+                                    EntryRow(entry, p, match("entry-${entry.id}"), model) { model.open(entry) }
                                 }
                                 Route.EDITOR -> state.selected?.let { entry ->
-                                    Editor(entry,state,p,model,Modifier.then(if(motion) Modifier.sharedBounds(rememberSharedContentState("entry-${entry.id}"),visible) else Modifier),
-                                        pickPhoto = { pickMedia(MediaKind.PHOTO) }, exportText = exportText) { id ->
-                                        if(motion) Modifier.sharedBounds(rememberSharedContentState("photo-$id"),visible) else Modifier
-                                    }
-                                } ?: Box(Modifier.fillMaxSize())
+                                    Editor(
+                                        entry, state, p, model, match("entry-${entry.id}"),
+                                        match("day-${entry.journalDate}"),
+                                        pickPhoto = { pickMedia(MediaKind.PHOTO) }, exportText = exportText,
+                                    ) { id -> match("photo-$id") }
+                                }
                                 Route.IMAGE -> state.viewing?.let { image ->
-                                    PrivateImageViewer(image, state.selected?.coverPhotoId == image.id, model, p.ink, p.paper, state.error,
-                                        if(motion) Modifier.sharedBounds(rememberSharedContentState("photo-${image.id}"),visible) else Modifier)
+                                    PrivateImageViewer(image, state.selected?.coverPhotoId == image.id, model,
+                                        p.ink, p.paper, state.error, match("photo-${image.id}"), motion)
                                 }
-                                Route.MEMORIES -> Memories(p,model,archiveFilter,archiveRows,archiveScroll,{ archiveFilter = it }) { entry ->
-                                    EntryRow(entry,p,Modifier.then(if(motion) Modifier.sharedBounds(rememberSharedContentState("entry-${entry.id}"),visible) else Modifier),model) { model.open(entry) }
+                                Route.MEMORIES -> Memories(p, model, archiveFilter, archiveRows, archiveScroll,
+                                    { archiveFilter = it }) { entry ->
+                                    EntryRow(entry, p, match("entry-${entry.id}"), model) { model.open(entry) }
                                 }
-                                Route.CALENDAR -> CalendarScreen(p,model,calendarMonth,calendarSelection,motion,
-                                    { month ->
+                                Route.CALENDAR -> CalendarScreen(
+                                    p, model, calendarMonth, calendarSelection, motion, calendarScroll,
+                                    setMonth = { month ->
                                         calendarMonth = month
                                         if (YearMonth.from(calendarSelection) != month) {
                                             val today = LocalDate.now()
                                             calendarSelection = if (YearMonth.from(today) == month) today else month.atDay(1)
                                         }
-                                    }, { calendarSelection = it }) { date ->
-                                    if(motion) Modifier.sharedBounds(rememberSharedContentState("day-$date"),visible) else Modifier
+                                    },
+                                    select = { calendarSelection = it },
+                                ) { date -> match("day-$date") }
+                                Route.DAY -> DayScreen(state, p, model, match("day-${state.calendarDay}")) { entry ->
+                                    EntryRow(entry, p, match("entry-${entry.id}"), model) { model.open(entry) }
                                 }
-                                Route.DAY -> DayScreen(state,p,model,if(motion) Modifier.sharedBounds(rememberSharedContentState("day-${state.calendarDay}"),visible) else Modifier) { entry ->
-                                    EntryRow(entry,p,if(motion) Modifier.sharedBounds(rememberSharedContentState("entry-${entry.id}"),visible) else Modifier,model){model.open(entry)}
+                                Route.SETTINGS -> Settings(state, p, model, exportBackup, importBackup, pickMedia, enrollBiometric) {
+                                    match("environment-$it")
                                 }
-                                Route.SETTINGS -> Settings(state,p,model,exportBackup,importBackup,pickMedia,enrollBiometric) { env ->
-                                    if(motion) Modifier.sharedBounds(rememberSharedContentState("environment-$env"),visible) else Modifier
-                                }
-                                Route.ENVIRONMENT -> EnvironmentPreview(state,model,if(motion) Modifier.sharedBounds(rememberSharedContentState("environment-${state.preview}"),visible) else Modifier)
-                                Route.SILENCE -> Box(Modifier.fillMaxSize()) {
-                                    Landscape(p,drift,artwork = artwork,cinematic = cinematic)
-                                    TextButton(model::back,Modifier.safeDrawingPadding().padding(18.dp).align(Alignment.TopStart)){Text("‹ Return",color=p.ink)}
-                                    SilenceTimer(p, Modifier.align(Alignment.Center))
-                                }
-                                else -> Box(Modifier.fillMaxSize())
+                                Route.ENVIRONMENT -> EnvironmentPreview(state, model, match("environment-${state.preview}"))
+                                else -> Unit
                             }
                         }
-                        if (route.hasJournalTabs) JournalDock(route, p, motion, model::navigate)
                     }
                 }
+                Box(
+                    Modifier.align(Alignment.BottomCenter)
+                        .offset { IntOffset(0, ((1f - dockVisibility.value) * 116.dp.toPx()).roundToInt()) }
+                        .graphicsLayer { alpha = dockVisibility.value }
+                        .navigationBarsPadding(),
+                ) {
+                    JournalDock(dockRoute.value, p, motion, state.route.hasJournalTabs, model::navigate)
+                }
             }
-        }
-    }
-}
-
-@Composable private fun SilenceTimer(p: Palette, modifier: Modifier) {
-    var deadline by remember { mutableLongStateOf(0L) }
-    var seconds by remember { mutableIntStateOf(0) }
-    LaunchedEffect(deadline) {
-        while (deadline > 0) {
-            seconds = ((deadline - SystemClock.elapsedRealtime() + 999L)/1000).coerceAtLeast(0L).toInt()
-            if(seconds == 0) break
-            delay(250)
-        }
-    }
-    Column(modifier.background(p.paper.copy(alpha = .88f),RoundedCornerShape(18.dp)).padding(24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(if(deadline>0 && seconds==0) "Take a breath." else "Take your time.",fontSize=29.sp,fontFamily=QalamSans,color=p.ink)
-        if(deadline>0 && seconds>0) Text("%d:%02d".format(seconds/60,seconds%60), color=p.ink)
-        Row {
-            if(deadline==0L || seconds==0) listOf(5,10).forEach { minutes ->
-                TextButton({ seconds=minutes*60; deadline=SystemClock.elapsedRealtime()+minutes*60_000L }) { Text("$minutes min",color=p.accent) }
-            } else TextButton({ deadline=0; seconds=0 }) { Text("Clear timer",color=p.accent) }
         }
     }
 }
 
 @Composable internal fun EntryRow(entry: Entry, p: Palette, modifier: Modifier = Modifier, model: JournalModel, open: () -> Unit) {
-    Column(modifier.fillMaxWidth().padding(bottom = 8.dp).journalPanel().clickable(onClick = open).padding(14.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            Column(Modifier.weight(1f)) {
-                Text(LocalDate.parse(entry.journalDate).format(DateTimeFormatter.ofPattern("d MMM yyyy")) +
-                    if (entry.favorite) "  ·  ★" else "", color = p.muted, style = MaterialTheme.typography.labelMedium)
-                Text(entry.title.ifBlank { "Untitled entry" }, color = p.ink, style = MaterialTheme.typography.titleMedium,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text(entry.body.take(120).ifBlank { "Draft" }, color = p.muted, style = MaterialTheme.typography.bodyMedium,
+    val date = remember(entry.journalDate) { LocalDate.parse(entry.journalDate) }
+    Column(modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).pressable(onClick = open)
+                .padding(vertical = 13.dp, horizontal = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Column(Modifier.widthIn(min = 42.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(date.dayOfMonth.toString(), color = p.accent, style = MaterialTheme.typography.titleLarge)
+                Text(date.format(DateTimeFormatter.ofPattern("MMM")), color = p.muted, style = MaterialTheme.typography.labelMedium)
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                val fallback = if (entry.kind == GRATITUDE) "Gratitude" else "Untitled entry"
+                Text(entry.title.ifBlank { fallback } + if (entry.favorite) "  ★" else "",
+                    color = p.ink, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (entry.body.isNotBlank()) Text(entry.body.take(160), color = p.muted, style = MaterialTheme.typography.bodyMedium,
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
             entry.coverPhotoId?.let { id ->
                 key(id) {
-                    val bitmap by produceState<Bitmap?>(null) { value = model.coverBitmap(id, entry.id) }
-                    bitmap?.let {
-                        Image(it.asImageBitmap(), "Cover photo", Modifier.size(70.dp).clip(RoundedCornerShape(8.dp)),
-                            contentScale = ContentScale.Crop)
-                    }
+                    val bitmap by produceState<Bitmap?>(null, id) { value = model.coverBitmap(id, entry.id) }
+                    bitmap?.let { Image(it.asImageBitmap(), "Cover photo", Modifier.size(63.dp).clip(RoundedCornerShape(11.dp)),
+                        contentScale = ContentScale.Crop) }
                 }
             }
         }
+        HorizontalDivider(thickness = .6.dp, color = p.muted.copy(alpha = .19f))
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable private fun Editor(entry: Entry, state: JournalState, p: Palette, model: JournalModel, modifier: Modifier,
-    pickPhoto: () -> Unit, exportText: () -> Unit, photoModifier: @Composable (String) -> Modifier) {
+    dateModifier: Modifier, pickPhoto: () -> Unit, exportText: () -> Unit, photoModifier: @Composable (String) -> Modifier) {
     var focus by remember(entry.id) { mutableStateOf(false) }
     var delete by remember(entry.id) { mutableStateOf(false) }
     var details by remember(entry.id) { mutableStateOf(false) }
     var history by remember(entry.id) { mutableStateOf(false) }
+    var more by remember(entry.id) { mutableStateOf(false) }
     var exportWarning by remember(entry.id) { mutableStateOf(false) }
     var revision by remember(entry.id) { mutableStateOf<Revision?>(null) }
     val keyboardVisible = WindowInsets.isImeVisible
-    val animatedFocus = state.motion && ValueAnimator.areAnimatorsEnabled()
-    Column(modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(horizontal=25.dp)) {
-        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
-            TextButton(model::back) { Text("‹ Back",color=p.accent) }
-            Text(if(state.saving) "Saving…" else if(state.saveFailed) "Not saved" else "Saved", color=p.muted,fontSize=12.sp,
-                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-            TextButton({ focus=!focus }) { Text(if(focus) "Done" else "Focus",color=p.accent) }
+    val motion = LocalJournalMotion.current
+    val gratitude = entry.kind == GRATITUDE || state.origin == Route.DAY || state.origin == Route.CALENDAR
+    Column(modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(horizontal = JournalMargin)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            JournalLink("‹ Back", p, onClick = model::back)
+            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { SaveIndicator(model, p) }
+            JournalLink(if (focus) "Done" else "Focus", p) { focus = !focus }
+            if (!focus) Box {
+                JournalIconButton(R.drawable.journal_more, "Entry actions", p) { more = true }
+                DropdownMenu(more, { more = false }, containerColor = p.paper) {
+                    DropdownMenuItem(text = { Text("Details") }, onClick = { more = false; details = true })
+                    DropdownMenuItem(text = { Text(if (entry.favorite) "Remove favorite" else "Add favorite") },
+                        onClick = { more = false; model.change(entry.id) { it.copy(favorite = !it.favorite) } })
+                    DropdownMenuItem(text = { Text("History") }, onClick = { more = false; history = true })
+                    DropdownMenuItem(text = { Text(if (entry.archived) "Unarchive" else "Archive") },
+                        onClick = { more = false; model.archive(entry) })
+                    DropdownMenuItem(text = { Text("Move to trash") }, onClick = { more = false; delete = true })
+                }
+            }
         }
-        AnimatedVisibility(!focus && !keyboardVisible,
-            enter = if (animatedFocus) fadeIn(tween(150)) else EnterTransition.None,
-            exit = if (animatedFocus) fadeOut(tween(105)) else ExitTransition.None) {
-            Column {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement=Arrangement.SpaceBetween) {
-                    TextButton({details=true}){Text(entry.journalDate+"  ·  Details",color=p.accent)}
-                    TextButton({ model.change(entry.id) { it.copy(favorite = !it.favorite) } },
-                        modifier = Modifier.semantics { contentDescription = if (entry.favorite) "Remove favorite" else "Add favorite" }) {
-                        Text(if(entry.favorite) "★" else "☆",color=p.accent,fontSize=24.sp)
+        Column(Modifier.fillMaxWidth().weight(1f).padding(horizontal = 4.dp)) {
+            AnimatedVisibility(!focus && !keyboardVisible,
+                enter = if (motion) expandVertically(spring(.94f, 600f)) + fadeIn(tween(140)) else EnterTransition.None,
+                exit = if (motion) shrinkVertically(spring(.99f, 700f)) + fadeOut(tween(95)) else ExitTransition.None) {
+                Column(dateModifier.fillMaxWidth().padding(top = 7.dp, bottom = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(LocalDate.parse(entry.journalDate).format(DateTimeFormatter.ofPattern("EEEE, d MMMM")),
+                        style = MaterialTheme.typography.labelLarge, color = p.muted)
+                    entry.letterOpenDate?.let {
+                        Text("Letter · $it", style = MaterialTheme.typography.labelMedium, color = p.accent)
                     }
                 }
-                entry.letterOpenDate?.let {
-                    Text("A letter to yourself · $it",fontSize=13.sp,color=p.accent,modifier=Modifier.padding(bottom=8.dp))
-                }
+            }
+            key(entry.id, state.editorEpoch) {
+                EntryTitle(entry, p, model, state.editorEpoch)
+                HorizontalDivider(Modifier.padding(top = 8.dp), thickness = .7.dp, color = p.muted.copy(alpha = .26f))
+                RichEditor(
+                    entry, p.ink, p.muted, p.accent, focus,
+                    Modifier.weight(1f).padding(top = 5.dp), state.options, model.bodyFor(entry),
+                    if (gratitude) "I’m grateful for…" else "Write a note…",
+                ) { capture -> model.writingChanged(entry.id, state.editorEpoch, capture) }
             }
         }
-        OutlinedTextField(entry.title,{ title -> model.change(entry.id) { it.copy(title = title) } }, Modifier.fillMaxWidth(),
-            textStyle=MaterialTheme.typography.titleLarge.copy(color = p.ink),
-            placeholder={Text("Give today a title", color = p.muted, style = MaterialTheme.typography.titleLarge)},
-            shape = RoundedCornerShape(19.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                unfocusedContainerColor = p.paper.copy(alpha = .68f),
-                focusedContainerColor = p.paper.copy(alpha = .83f)
-            ), singleLine=true)
-        key(entry.id,state.editorEpoch) {
-            RichEditor(entry,p.ink,p.muted,p.accent,focus,
-                Modifier.weight(1f).padding(top = 10.dp).journalPanel().padding(horizontal = 14.dp, vertical = 10.dp), state.options) { body, document ->
-                model.change(entry.id) { it.copy(body = body, document = document) }
-            }
-        }
-        if(!focus && !keyboardVisible) {
+        if (!focus && !keyboardVisible) {
+            HorizontalDivider(thickness = .6.dp, color = p.muted.copy(alpha = .20f))
             AttachmentStrip(state.photos, model, p.accent, pickPhoto, photoModifier)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement=Arrangement.SpaceBetween, verticalAlignment=Alignment.CenterVertically) {
-                val counts = remember(entry.body) {
-                    var words = 0; var inWord = false
-                    for (char in entry.body) {
-                        if (char.isWhitespace()) inWord = false
-                        else if (!inWord) { inWord = true; words++ }
-                    }
-                    words to entry.body.codePointCount(0, entry.body.length)
-                }
-                Text("${counts.first} words\n${counts.second} characters",color=p.muted,fontSize=11.sp)
-                TextButton({history=true}){Text("History",color=p.accent)}
-                TextButton({ delete=true }) { Text("Move to trash",color=p.muted) }
-            }
         }
-        if (state.saveFailed) Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Could not save. Check device storage.", color = MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f))
-            TextButton(model::retrySave, enabled = !state.saving) { Text("Retry") }
-        }
-        state.error?.let { Text(it,color=Color(0xFF9A3F48)) }
-        state.notice?.takeIf { it == "Unencrypted text exported." }?.let { Text(it,color=p.accent,fontSize=12.sp) }
+        SaveFailure(model)
+        state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        state.notice?.takeIf { it == "Unencrypted text exported." }?.let { Text(it, color = p.accent) }
     }
     if(delete) AlertDialog(onDismissRequest={delete=false},title={Text("Move to trash?")},text={Text("You can restore this entry from Memories.")},
         confirmButton={TextButton({delete=false;model.trash(entry)}){Text("Move")}},dismissButton={TextButton({delete=false}){Text("Cancel")}})
@@ -557,6 +547,7 @@ private fun palette(theme: Environment) = when (theme) {
         }}}
     }},confirmButton={TextButton({history=false}){Text("Close")}})
     revision?.let { item ->
+        val saveStatus by model.writingStatus.collectAsStateWithLifecycle()
         val full by produceState<Revision?>(null, item.id) { value = model.readRevision(item) }
         AlertDialog(onDismissRequest={revision=null},title={Text(item.title.ifBlank{"Earlier version"})},text={
             Column(Modifier.heightIn(max=400.dp).verticalScroll(rememberScrollState())) {
@@ -564,8 +555,39 @@ private fun palette(theme: Environment) = when (theme) {
                 Spacer(Modifier.height(12.dp))
                 Text("Restoring keeps your current version in history.",color=p.muted)
             }
-        },confirmButton={TextButton({model.restoreRevision(item);revision=null},enabled=full!=null&&!state.saveFailed){Text("Restore revision")}},
+        },confirmButton={TextButton({model.restoreRevision(item);revision=null},enabled=full!=null&&!saveStatus.failed){Text("Restore revision")}},
             dismissButton={TextButton({revision=null}){Text("Cancel")}})
+    }
+}
+
+@Composable private fun EntryTitle(entry: Entry, p: Palette, model: JournalModel, epoch: Int) {
+    var title by remember(entry.id) { mutableStateOf(model.titleFor(entry)) }
+    val style = MaterialTheme.typography.headlineLarge.copy(color = p.ink)
+    BasicTextField(
+        title, { title = it; model.changeTitle(entry.id, epoch, it) },
+        Modifier.fillMaxWidth().padding(top = 5.dp), singleLine = true, textStyle = style,
+        cursorBrush = SolidColor(p.accent),
+        decorationBox = { field ->
+            Box(Modifier.fillMaxWidth().heightIn(min = 44.dp), contentAlignment = Alignment.CenterStart) {
+                if (title.isEmpty()) Text("Title", color = p.muted, style = style)
+                field()
+            }
+        },
+    )
+}
+
+@Composable private fun SaveIndicator(model: JournalModel, p: Palette) {
+    val status by model.writingStatus.collectAsStateWithLifecycle()
+    Text(if (status.failed) "Not saved" else if (status.saving) "Saving…" else "Saved",
+        color = p.muted, style = MaterialTheme.typography.labelMedium,
+        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+}
+
+@Composable private fun SaveFailure(model: JournalModel) {
+    val status by model.writingStatus.collectAsStateWithLifecycle()
+    if (status.failed) Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("Could not save. Check device storage.", color = MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f))
+        TextButton(model::retrySave, enabled = !status.saving) { Text("Retry") }
     }
 }
 
@@ -587,85 +609,128 @@ private fun palette(theme: Environment) = when (theme) {
     }},confirmButton={TextButton(onClick={onSave(entry.copy(journalDate=date,mood=mood,tags=tags,letterOpenDate=letter.ifBlank{null}))},enabled=dateValid&&letterValid){Text("Save details")}},dismissButton={TextButton(onDismiss){Text("Cancel")}})
 }
 
-@Composable private fun Memories(p: Palette,model:JournalModel, filter: ArchiveFilter, entries: List<Entry>, scroll: LazyListState,
-    update: (ArchiveFilter) -> Unit, row:@Composable (Entry)->Unit) {
+@Composable private fun Memories(
+    p: Palette, model: JournalModel, filter: ArchiveFilter, entries: List<Entry>,
+    scroll: LazyListState, update: (ArchiveFilter) -> Unit, row: @Composable (Entry) -> Unit,
+) {
     var purge by remember { mutableStateOf<Entry?>(null) }
-    val order = listOf("Newest", "Oldest", "Edited")
+    var sorting by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().padding(horizontal = JournalMargin)) {
-        TextButton(model::back){Text("‹ Sanctuary",color=p.accent)}
-        Heading("Memories",p)
-        OutlinedTextField(filter.query,{update(filter.copy(query=it.take(160),limit=120))},Modifier.fillMaxWidth().padding(top=20.dp),label={Text("Search your journal")},singleLine=true)
-        Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
-            listOf("All","Favorites","Photos","Archived","Trash").forEach{ mode ->
-                FilterChip(filter.mode==mode,{update(filter.copy(mode=mode,limit=120))},{Text(mode)})
-            }
+        Row(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 15.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+            Heading("Memories", p)
+            EnvironmentArtwork(p.art, Modifier.size(74.dp, 44.dp).clip(RoundedCornerShape(20.dp)), LocalJournalMotion.current)
         }
-        TextButton({ update(filter.copy(sort=order[(order.indexOf(filter.sort)+1)%order.size],limit=120)) }) { Text("Sort: ${filter.sort}", color=p.accent) }
-        if (entries.isEmpty()) {
-            if (filter.query.isEmpty() && filter.mode == "All") {
-                Image(painterResource(R.drawable.qalam_emblem), null, Modifier.padding(top = 24.dp).size(48.dp))
-            }
-            Text(if (filter.query.isBlank()) "No entries in this view." else "No entries match your search.",
-                color = p.muted, modifier = Modifier.padding(top = 18.dp))
-        }
-        LazyColumn(Modifier.weight(1f),state=scroll) {
-            items(entries.size,key={entries[it].id}){ index ->
-                val e=entries[index]
-                val month=YearMonth.from(LocalDate.parse(e.journalDate))
-                if(filter.sort!="Edited" && (index==0 || entries[index-1].journalDate.take(7)!=e.journalDate.take(7))) {
-                    Text(month.format(DateTimeFormatter.ofPattern("MMMM yyyy")),fontFamily=QalamSans,fontSize=20.sp,
-                        color=p.ink,modifier=Modifier.padding(top=20.dp,bottom=6.dp))
+        BasicTextField(
+            filter.query, { update(filter.copy(query = it.take(160), limit = 120)) },
+            Modifier.fillMaxWidth(), singleLine = true,
+            textStyle = MaterialTheme.typography.bodyLarge.copy(color = p.ink),
+            cursorBrush = SolidColor(p.accent),
+            decorationBox = { field ->
+                Row(Modifier.fillMaxWidth().heightIn(min = 49.dp)
+                    .background(p.accent.copy(alpha = .065f), RoundedCornerShape(13.dp)).padding(horizontal = 13.dp),
+                    horizontalArrangement = Arrangement.spacedBy(9.dp), verticalAlignment = Alignment.CenterVertically) {
+                    JournalIcon(R.drawable.journal_search)
+                    Box(Modifier.weight(1f)) {
+                        if (filter.query.isEmpty()) Text("Search your journal", color = p.muted, style = MaterialTheme.typography.bodyMedium)
+                        field()
+                    }
                 }
-                if(filter.mode=="Trash") {
-                    Column(Modifier.padding(vertical=8.dp)) { Text(e.title.ifBlank{"Untitled thought"},fontSize=20.sp,color=p.ink)
-                        Row { TextButton({model.restore(e)}){Text("Restore")}; TextButton({purge=e}){Text("Delete permanently")} } }
-                } else { row(e); TextButton({model.archive(e)}){Text(if(e.archived) "Unarchive" else "Archive",color=p.muted)} }
+            },
+        )
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            listOf("All", "Favorites", "Photos", "Archived", "Trash").forEach { mode ->
+                val active = filter.mode == mode
+                Column(
+                    Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp)).semantics { selected = active }
+                        .pressable { update(filter.copy(mode = mode, limit = 120)) }.padding(horizontal = 7.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center,
+                ) {
+                    Text(mode, color = if (active) p.accent else p.muted, style = MaterialTheme.typography.labelLarge)
+                    Spacer(Modifier.padding(top = 4.dp).size(11.dp, 2.dp).background(if (active) p.accent else Color.Transparent))
+                }
             }
-            if(entries.size>=filter.limit) item { TextButton({update(filter.copy(limit=filter.limit+120))}) { Text("Show older results") } }
+        }
+        HorizontalDivider(color = p.muted.copy(alpha = .19f), thickness = .6.dp)
+        Box(Modifier.align(Alignment.End)) {
+            JournalLink("Sort · ${filter.sort}", p) { sorting = true }
+            DropdownMenu(sorting, { sorting = false }, containerColor = p.paper) {
+                listOf("Newest", "Oldest", "Edited").forEach { order ->
+                    DropdownMenuItem(text = { Text(order) }, onClick = {
+                        sorting = false
+                        update(filter.copy(sort = order, limit = 120))
+                    })
+                }
+            }
+        }
+        if (entries.isEmpty()) Text(
+            if (filter.query.isBlank()) "No entries in this view." else "No entries match your search.",
+            color = p.muted, modifier = Modifier.padding(top = 12.dp),
+        )
+        LazyColumn(Modifier.weight(1f), state = scroll) {
+            items(entries.size, key = { entries[it].id }) { index ->
+                val entry = entries[index]
+                val month = YearMonth.from(LocalDate.parse(entry.journalDate))
+                if (filter.sort != "Edited" && (index == 0 || entries[index - 1].journalDate.take(7) != entry.journalDate.take(7))) {
+                    Text(month.format(DateTimeFormatter.ofPattern("MMMM yyyy")),
+                        style = MaterialTheme.typography.headlineSmall.copy(fontFamily = EditorialSerif, fontWeight = FontWeight.Normal),
+                        color = p.ink, modifier = Modifier.padding(top = if (index == 0) 6.dp else 23.dp, bottom = 4.dp))
+                }
+                if (filter.mode == "Trash") {
+                    Column(Modifier.padding(vertical = 8.dp)) {
+                        Text(entry.title.ifBlank { "Untitled entry" }, style = MaterialTheme.typography.titleMedium, color = p.ink)
+                        Row {
+                            JournalLink("Restore", p) { model.restore(entry) }
+                            JournalLink("Delete permanently", p) { purge = entry }
+                        }
+                    }
+                } else row(entry)
+            }
+            if (entries.size >= filter.limit) item { JournalLink("Show older results", p) { update(filter.copy(limit = filter.limit + 120)) } }
         }
     }
-    purge?.let { e -> AlertDialog(onDismissRequest={purge=null},title={Text("Permanently delete?")},text={Text("This cannot be undone.")},
-        confirmButton={TextButton({model.purge(e);purge=null}){Text("Delete")}},dismissButton={TextButton({purge=null}){Text("Cancel")}}) }
+    purge?.let { entry ->
+        AlertDialog(onDismissRequest = { purge = null }, title = { Text("Permanently delete?") },
+            text = { Text("This cannot be undone.") },
+            confirmButton = { TextButton({ model.purge(entry); purge = null }) { Text("Delete") } },
+            dismissButton = { TextButton({ purge = null }) { Text("Cancel") } })
+    }
 }
 
-@Composable private fun CalendarScreen(p: Palette, model: JournalModel, month: YearMonth, day: LocalDate,
-    motion: Boolean, setMonth: (YearMonth) -> Unit, select: (LocalDate) -> Unit, dayModifier: @Composable (LocalDate) -> Modifier) {
+@Composable private fun CalendarScreen(
+    p: Palette, model: JournalModel, month: YearMonth, day: LocalDate, motion: Boolean,
+    scroll: ScrollState, setMonth: (YearMonth) -> Unit, select: (LocalDate) -> Unit,
+    dayModifier: @Composable (LocalDate) -> Modifier,
+) {
     var yearDialog by remember { mutableStateOf(false) }
-    val days by remember(month) { model.daysIn(month) }.collectAsStateWithLifecycle(initialValue = emptyList())
-    val counts = remember(days) { days.associate { it.journalDate to it.count } }
-    val dayEntries by remember(day) { model.forDay(day, 4) }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val dayEntries by remember(day) { model.forDay(day, 3) }.collectAsStateWithLifecycle(initialValue = emptyList())
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = JournalMargin)
-            .padding(bottom = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(11.dp)
+        Modifier.fillMaxSize().verticalScroll(scroll).padding(horizontal = JournalMargin).padding(bottom = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.weight(1f)) { Heading("Calendar", p) }
-            TextButton({
+            Column(Modifier.weight(1f).padding(vertical = 3.dp)) {
+                Text("Daily gratitude", color = p.muted, style = MaterialTheme.typography.labelLarge)
+                Heading("Calendar", p)
+            }
+            JournalLink("Today", p) {
                 val today = LocalDate.now()
                 setMonth(YearMonth.from(today))
                 select(today)
-            }, colors = ButtonDefaults.textButtonColors(containerColor = p.paper.copy(alpha = .78f))) {
-                Text("Today", color = p.accent)
             }
         }
-        CalendarGrid(p, month, day, counts, motion, setMonth, { yearDialog = true }, { date ->
+        CalendarGrid(p, model, month, day, motion, setMonth, { yearDialog = true }, { date ->
             select(date)
             model.openDay(date)
         }, dayModifier)
-        Column(Modifier.fillMaxWidth().journalPanel().padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(day.format(DateTimeFormatter.ofPattern("EEEE, d MMMM")), color = p.ink,
-                style = MaterialTheme.typography.titleMedium)
-            if (dayEntries.isEmpty()) {
-                Text("A blank page for this date.", color = p.muted, style = MaterialTheme.typography.bodyMedium)
-            }
-            dayEntries.take(3).forEach { entry ->
+        Column(Modifier.fillMaxWidth().padding(horizontal = 2.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(day.format(DateTimeFormatter.ofPattern("EEEE, d MMMM")), color = p.ink, style = MaterialTheme.typography.titleLarge)
+            dayEntries.take(2).forEach { entry ->
                 key(entry.id) { EntryRow(entry, p, model = model) { model.open(entry) } }
             }
-            if (dayEntries.size > 3) TextButton({ model.openDay(day) }) { Text("Show all entries") }
-            Action(if (dayEntries.isEmpty()) "Write for this day" else "Continue writing", p, motion = motion) {
-                model.openGratitude(day)
+            JournalLink(if (dayEntries.isEmpty()) "Write for this day" else "Open this day", p) {
+                model.openDay(day)
             }
         }
     }
@@ -686,23 +751,18 @@ private fun palette(theme: Environment) = when (theme) {
     Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = JournalMargin, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         TextButton(model::back) { Text("‹ Calendar", color = p.accent) }
-        Column(heading.fillMaxWidth().journalPanel().padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(heading.fillMaxWidth().clip(RoundedCornerShape(23.dp)).background(p.paper.copy(alpha = .66f))
+            .padding(horizontal = 20.dp, vertical = 19.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(state.calendarDay.format(DateTimeFormatter.ofPattern("EEEE, yyyy")), color = p.muted,
                 style = MaterialTheme.typography.labelLarge)
-            Heading(state.calendarDay.format(DateTimeFormatter.ofPattern("d MMMM")), p)
-            Text("Daily gratitude", style = MaterialTheme.typography.titleMedium)
+            Text(state.calendarDay.format(DateTimeFormatter.ofPattern("d MMMM")),
+                color = p.ink, style = MaterialTheme.typography.displaySmall.copy(fontFamily = EditorialSerif, fontWeight = FontWeight.Normal))
+            Text("Daily gratitude", style = MaterialTheme.typography.labelLarge, color = p.accent)
         }
         LazyColumn(Modifier.weight(1f)) {
-            if (dayEntries.isEmpty()) item {
-                Text("What are you grateful for on this day?", color = p.muted,
-                    modifier = Modifier.padding(12.dp), style = MaterialTheme.typography.bodyLarge)
-            }
             items(dayEntries.take(limit),key={it.id}) { row(it) }
             if (dayEntries.size > limit) item { TextButton({ limit += 80 }) { Text("Show more entries") } }
         }
-        if (dayEntries.isNotEmpty()) TextButton({ model.create(state.calendarDay) },
-            modifier = Modifier.align(Alignment.CenterHorizontally)) { Text("New entry") }
         Action(if (dayEntries.isEmpty()) "Write for this day" else "Continue writing",
             p, motion = state.motion && ValueAnimator.areAnimatorsEnabled()) { model.openGratitude(state.calendarDay) }
     }
@@ -715,7 +775,6 @@ private fun palette(theme: Environment) = when (theme) {
         Column(Modifier.fillMaxSize().safeDrawingPadding().padding(25.dp)) {
             TextButton(model::back){Text("‹ Back",color=p.ink)}
             Spacer(Modifier.height(32.dp));Heading(state.preview.name.lowercase().replaceFirstChar{it.uppercase()},p)
-            Text(if(state.preview==Environment.EVERGREEN) "An afternoon in the green." else "A sky holding the last light.",color=p.ink,fontSize=15.sp)
             Spacer(Modifier.weight(1f));Action("Make this my sanctuary",p,motion=state.motion){model.setEnvironment(state.preview);model.back()}
         }
     }
@@ -729,20 +788,29 @@ private fun palette(theme: Environment) = when (theme) {
     var passphrase by remember { mutableStateOf("") }
     var confirmation by remember { mutableStateOf("") }
     Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(horizontal=25.dp)){
-        TextButton(model::back){Text("‹ Sanctuary",color=p.accent)};Heading("Your space",p)
-        Spacer(Modifier.height(24.dp));Text("Living environment",fontSize=20.sp,fontFamily=QalamSans,color=p.ink)
-        Environment.entries.forEach{ env ->
-            val preview=palette(env)
-            Box(previewModifier(env).fillMaxWidth().height(186.dp).padding(vertical=6.dp).clip(RoundedCornerShape(16.dp)).clickable{model.previewEnvironment(env)}){
-                Landscape(preview,false)
-                Text(env.name.lowercase().replaceFirstChar{it.uppercase()}+if(state.environment==env) "  ✓" else "",Modifier.align(Alignment.TopStart).padding(16.dp),fontFamily=QalamSans,fontSize=22.sp,color=preview.ink)
+        JournalLink("‹ Sanctuary", p, onClick = model::back)
+        Heading("Settings", p)
+        Spacer(Modifier.height(24.dp))
+        Text("Living environment", style = MaterialTheme.typography.titleLarge, color = p.ink)
+        Row(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Environment.entries.forEach { env ->
+                val preview = palette(env)
+                val active = state.environment == env
+                val shape = RoundedCornerShape(21.dp)
+                Box(Modifier.weight(1f).height(148.dp).then(previewModifier(env)).clip(shape)
+                    .semantics { selected = active }.pressable { model.previewEnvironment(env) }) {
+                    Image(painterResource(preview.art), null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
+                    Text(env.name.lowercase().replaceFirstChar(Char::uppercaseChar) + if (active) "  ✓" else "",
+                        Modifier.align(Alignment.BottomStart).padding(7.dp).background(preview.paper, RoundedCornerShape(13.dp))
+                            .padding(horizontal = 9.dp, vertical = 7.dp),
+                        style = MaterialTheme.typography.labelLarge, color = preview.ink)
+                }
             }
         }
-        Row(Modifier.fillMaxWidth().padding(vertical=20.dp),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){Text("Atmospheric movement",color=p.ink);Switch(state.options.motion,model::setMotion)}
+        Spacer(Modifier.height(10.dp))
         PersonalControls(state, model, p.accent, p.muted, pickMedia)
         HorizontalDivider(color=p.muted.copy(alpha=.2f)); Spacer(Modifier.height(24.dp))
         Text("Portable sanctuary",fontFamily=QalamSans,fontSize=22.sp,color=p.ink)
-        Text("Transfer entries, revisions, attachments, imported artwork and sound, and preferences using a separate backup passphrase.",color=p.muted,fontSize=14.sp,lineHeight=21.sp,modifier=Modifier.padding(vertical=8.dp))
         state.notice?.let { Text(it,color=p.accent,fontSize=14.sp) }
         state.error?.let { Text(it,color=Color(0xFF9A3F48),fontSize=14.sp) }
         Action(if (state.preparingBackup) "Preparing encrypted backup…" else "Export encrypted backup",p,enabled=!state.busy,motion=state.motion){exportDialog=true}
@@ -760,7 +828,6 @@ private fun palette(theme: Environment) = when (theme) {
         Text("Automatically locks whenever you leave the application.",color=p.muted,fontSize=13.sp,lineHeight=19.sp)
         Spacer(Modifier.height(20.dp))
         Text("Qalam · ${BuildConfig.VERSION_NAME}",color=p.muted,fontSize=12.sp)
-        Text("Do not use for irreplaceable writing until portable backup and security verification are complete.",color=p.muted,lineHeight=21.sp)
         Spacer(Modifier.height(20.dp));Action("Lock sanctuary",p,motion=state.motion,onClick=model::lock)
     }
     if(exportDialog) AlertDialog(onDismissRequest={exportDialog=false;passphrase="";confirmation=""},title={Text("Protect your backup")},

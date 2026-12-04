@@ -1,74 +1,81 @@
 package com.qalam.privatejournal
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedContentScope
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
-import androidx.navigation.compose.NavHost
-import androidx.navigation.compose.composable
-import androidx.navigation.compose.rememberNavController
-import androidx.navigation.createGraph
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 
-/** The authenticated model owns route policy. Navigation supplies a session-local transition host. */
+internal val Route.journalIndex: Int
+    get() = when (this) {
+        Route.SANCTUARY -> 0
+        Route.CALENDAR -> 1
+        Route.MEMORIES -> 2
+        else -> -1
+    }
+
+internal val Route.hasJournalTabs: Boolean get() = journalIndex >= 0
+
+/** Routes and retained scroll positions belong to the authenticated composition. */
 @Composable
 internal fun PrivateNavigation(
     route: Route,
     motion: Boolean,
     editorOrigin: Route,
-    screen: @Composable AnimatedContentScope.(Route) -> Unit
+    modifier: Modifier = Modifier,
+    screen: @Composable AnimatedContentScope.(Route) -> Unit,
 ) {
-    // Neither the controller nor a private destination is restored from the activity's saved state.
+    val horizontal = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1 else 1
     CompositionLocalProvider(LocalSaveableStateRegistry provides null) {
-        val controller = rememberNavController()
-        val currentScreen = rememberUpdatedState(screen)
-        val initialRoute = remember { route }
-        val graph = remember(controller, initialRoute) {
-            controller.createGraph(startDestination = initialRoute.name) {
-                Route.entries.filter { it != Route.DEMO && it != Route.AUTH }.forEach { destination ->
-                    composable(destination.name) { currentScreen.value(this, destination) }
+        AnimatedContent(
+            targetState = route,
+            modifier = modifier,
+            label = "private destinations",
+            transitionSpec = {
+                val from = initialState
+                val to = targetState
+                val lateral = from.hasJournalTabs && to.hasJournalTabs
+                val forward = when {
+                    lateral -> to.journalIndex > from.journalIndex
+                    from == Route.EDITOR -> to != editorOrigin
+                    from == Route.IMAGE -> false
+                    from == Route.DAY && to == Route.CALENDAR -> false
+                    from == Route.ENVIRONMENT && to == Route.SETTINGS -> false
+                    else -> to != Route.SANCTUARY
                 }
-            }
-        }
-        LaunchedEffect(route) {
-            val previous = controller.currentDestination ?: return@LaunchedEffect
-            if (previous.route != route.name) {
-                controller.navigate(route.name) {
-                    // Back is routed through the model so dismissing the editor always flushes its draft.
-                    popUpTo(previous.id) { inclusive = true }
-                    launchSingleTop = true
+                val direction = if (forward) 1 else -1
+                val position = spring(.94f, 490f, IntOffset(1, 1))
+                when {
+                    !motion -> EnterTransition.None togetherWith ExitTransition.None
+                    lateral -> (
+                        slideInHorizontally(position) { direction * horizontal * it / 7 } + fadeIn(tween(170))
+                    ) togetherWith (
+                        slideOutHorizontally(position) { -direction * horizontal * it / 9 } + fadeOut(tween(140))
+                    )
+                    from in sharedDestinations || to in sharedDestinations ->
+                        fadeIn(tween(165)) togetherWith fadeOut(tween(130))
+                    forward -> (slideInVertically(position) { it / 14 } + fadeIn(tween(175))) togetherWith fadeOut(tween(125))
+                    else -> fadeIn(tween(140)) togetherWith (slideOutVertically(position) { it / 14 } + fadeOut(tween(140)))
                 }
-            }
-        }
-        NavHost(controller, graph,
-            enterTransition = {
-                if (!motion) EnterTransition.None
-                else if (returning(initialState.destination.route, targetState.destination.route, editorOrigin)) {
-                    fadeIn(tween(170))
-                } else fadeIn(tween(180)) + slideInVertically(tween(270)) { it / 18 }
             },
-            exitTransition = {
-                if (!motion) ExitTransition.None
-                else if (returning(initialState.destination.route, targetState.destination.route, editorOrigin)) {
-                    fadeOut(tween(125)) + slideOutVertically(tween(210)) { it / 22 }
-                } else fadeOut(tween(115))
-            }
+            content = screen,
         )
     }
 }
 
-private fun returning(from: String?, to: String?, origin: Route): Boolean =
-    to == Route.SANCTUARY.name ||
-        (from == Route.EDITOR.name && to == origin.name) ||
-        (from == Route.IMAGE.name && to == Route.EDITOR.name) ||
-        (from == Route.DAY.name && to == Route.CALENDAR.name) ||
-        (from == Route.ENVIRONMENT.name && to == Route.SETTINGS.name)
+private val sharedDestinations = setOf(Route.EDITOR, Route.IMAGE, Route.DAY, Route.ENVIRONMENT)

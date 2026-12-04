@@ -13,3 +13,5 @@ The encrypted logical manifest declares the content schema and private preferenc
 - A fresh restore validates the backup in a separate encrypted database before committing the device password. A pending marker allows the validated database to be promoted on the next unlock if the process ends during the final rename. An invalid source leaves first-time setup available for retry. Existing restore requires the current password and an explicit replacement acknowledgment.
 
 An Android 15 instrumentation run verified cross-vault migration of synthetic photos, artwork and preferences and preserved the destination on truncated or malformed terminal data. Real-device document-provider cancellation, low-storage behavior, and transfer between two physical devices still need hands-on verification.
+
+Payload schema 4 appends the optional entry kind after the cover photo identifier. The reader still accepts payload schemas 1–3 and the legacy text-only envelope. Older entries decode with no kind.

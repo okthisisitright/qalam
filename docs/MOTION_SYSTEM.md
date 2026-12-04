@@ -1,18 +1,17 @@
 # Motion system
 
-Use movement to show where content came from and where it returns. Routine forward navigation enters in 270 ms with short vertical travel. Reverse departures move out in 210 ms while the destination returns with a quicker fade. Press feedback scales to 0.975 with a lightly damped spring. The keyboard remains usable during navigation.
+The dock stays in the authenticated composition while destinations change. A single drawn capsule follows three spring-driven values for position, width and radius. Another tap retargets the current spring. Icon tint and lift follow the moving capsule, and the destination enters in the direction of travel. The dock leaves the editor and viewer by translating below the viewport.
 
-| Event | Implementation |
+| Interaction | Implementation |
 |---|---|
-| Unlock | The Journal greeting, gratitude card and shortcut cards rise into view during a 420 ms entrance. |
-| Journal preview / studio | `entry-<UUID>` shared bounds connect the Sanctuary, Memories and the daily list to the editor. Memories retains its scroll state for the return. |
-| Calendar tiles and dock | Focused calendar tiles and destination highlights interpolate over 160 ms and 200 ms respectively. |
-| Calendar / day | `day-<ISO date>` connects the visible day cell and day header. Month and selection survive the transition. |
-| Photo / viewer | `photo-<UUID>` connects the thumbnail and image surface. Pinch and pan track input directly and clamp to the photo bounds. |
-| Environment | `environment-<name>` connects the thumbnail and preview. Palette roles and built-in artwork interpolate over 320 ms when motion is active. |
-| Writing focus | Secondary entry controls withdraw while the same Android editor instance keeps its selection. The keyboard takes precedence on compact vertical layouts. |
-| Lock | Private content leaves composition immediately. The decoy has no outgoing transition from private content. |
+| Journal preview | The preview's entry ID connects its bounds to the editor. The saved scroll position supplies a return destination. |
+| Gratitude | A date connects to the dated header. Month changes slide in the browsing direction and a horizontal drag gives immediate resistance. |
+| Photograph | The thumbnail and viewer use the photo ID as a shared transition key. The viewer uses the cached thumbnail while loading its full preview. Pinch and pan stay native, and a downward drag at original size closes the viewer. |
+| Menus | Compose popups are anchored to the entry, format, sort and photo controls. |
+| Environments | The preview and its thumbnail share bounds. Artwork crossfades while the theme's paper and ink colors interpolate. Only the visible environment preview runs ambient motion. |
+| Press | Surfaces compress by a few percent and spring back. Keyboard input has no decorative animation. |
+| Lock | The private composition is removed immediately. No private destination or scroll position is restored from Android state. |
 
-Private navigation uses an authenticated session-only graph. Match keys are stable; missing or off-screen source elements use ordinary route motion. Painter drift uses a 36-second cycle and stops when the landscape is absent. The Cinematic setting uses a hardware-accelerated AGSL mist where supported and a bounded gradient fallback. Battery Saver disables drift, and the system and in-app reduced-motion controls disable spatial transitions and independent animated effects.
+The app follows Android's animator setting and Qalam's reduced-motion control. The reduced setting uses immediate positions and still provides navigation, date selection and gestures. The profiling workflow records synthetic Android interactions and publishes the video separately from the frame samples.
 
-The design-motion and UI-animation skills informed paired navigation, restrained springs, direct tracking under a gesture, and accessibility fallbacks. Timing values are implementation parameters. Physical-device recordings and interruption checks remain separate release evidence.
+The requested motion skills informed interruptible springs, paired shared transitions, trigger-relative popups, and compositor-only position changes for routine interaction. The dates and entries use size transitions to convey their connection.

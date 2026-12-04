@@ -22,7 +22,7 @@ class MediaBackupInstrumentedTest {
         val source = Vault(context, names[0]).create("source test passphrase".toCharArray())
         val target = Vault(context, names[1]).create("target test passphrase".toCharArray())
         val password = "independent synthetic media passphrase"
-        val entry = Entry(UUID.randomUUID().toString(), "Synthetic gallery", "An earlier version", "2026-12-04", 1, 2)
+        val entry = Entry(UUID.randomUUID().toString(), "Synthetic gallery", "An earlier version", "2026-12-04", 1, 2, kind = GRATITUDE)
         val original = Entry(UUID.randomUUID().toString(), "Do not overwrite on failure", journalDate = "2026-12-04", createdAt = 3, modifiedAt = 3)
         try {
             source.entries().put(entry)

@@ -5,6 +5,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.SystemClock
 import android.view.FrameMetrics
+import android.view.accessibility.AccessibilityNodeInfo
 import android.view.View
 import android.view.ViewGroup
 import android.view.Window
@@ -95,6 +96,13 @@ class InteractionProfileTest {
                 tap("‹ Back")
             }
             recorder.phase("navigation") {
+                if (recording) {
+                    listOf("Calendar", "Memories", "Journal", "Memories", "Calendar", "Journal").forEach { tab ->
+                        compose.onNode(hasText(tab, substring = false) and hasClickAction()).performClick()
+                        playFrames(4)
+                    }
+                    idle(true)
+                }
                 tap("Calendar")
                 await("Today")
                 idle(recording)
@@ -126,6 +134,7 @@ class InteractionProfileTest {
                 val calendar = compose.onNodeWithText("Today")
                 calendar.performTouchInput { swipeUp(startY = centerY, endY = centerY - 90f) }
             }
+            if (recording) recordPhoto()
         } finally {
             compose.activityRule.scenario.onActivity {
                 recorder.detach(it.window)
@@ -153,6 +162,55 @@ class InteractionProfileTest {
             compose.mainClock.advanceTimeByFrame()
             SystemClock.sleep(16)
         }
+    }
+
+    private fun recordPhoto() {
+        tap("Journal")
+        await("Continue writing")
+        tap("Continue writing")
+        await("Focus")
+        tap("Add photo")
+        val downloads = documentNode {
+            it.text?.toString() == "Downloads" || it.contentDescription?.toString() in setOf("Show roots", "Show navigation drawer")
+        }
+        if (downloads.text?.toString() != "Downloads") {
+            clickDocument(downloads)
+            clickDocument(documentNode { it.text?.toString() == "Downloads" })
+        }
+        clickDocument(documentNode { it.text?.toString() == "qalam-synthetic-art.webp" })
+        await("Unlock and import")
+        compose.onNodeWithText("Password", substring = false).performTextInput("synthetic performance password")
+        compose.onNodeWithText("Unlock and import").performScrollTo().performClick()
+        await("Focus")
+        compose.waitUntil(15_000) {
+            playFrames(1)
+            compose.onAllNodesWithContentDescription("Journal photo").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithContentDescription("Journal photo").performClick()
+        idle(true)
+        tap("‹ Entry")
+        idle(true)
+    }
+
+    private fun documentNode(matches: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo {
+        fun find(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+            if (node.isVisibleToUser && matches(node)) return node
+            repeat(node.childCount) { node.getChild(it)?.let { child -> find(child)?.let { return it } } }
+            return null
+        }
+        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        val deadline = SystemClock.elapsedRealtime() + 15_000
+        while (SystemClock.elapsedRealtime() < deadline) {
+            val root = automation.rootInActiveWindow
+            if (root?.packageName?.toString()?.endsWith("documentsui") == true) find(root)?.let { return it }
+            SystemClock.sleep(90)
+        }
+        error("The document picker did not expose the synthetic photo.")
+    }
+
+    private fun clickDocument(node: AccessibilityNodeInfo) {
+        val target = generateSequence(node) { it.parent }.firstOrNull { it.isClickable }
+        check(target?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true)
     }
 
     private fun findEditor(view: View): EditText? {
