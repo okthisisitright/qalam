@@ -3,6 +3,7 @@ package com.qalam.privatejournal
 import android.graphics.Typeface
 import android.text.Editable
 import android.text.InputType
+import android.text.InputFilter
 import android.text.Spannable
 import android.text.SpannableStringBuilder
 import android.text.TextWatcher
@@ -20,6 +21,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -27,10 +30,10 @@ import androidx.core.content.res.ResourcesCompat
 import org.json.JSONArray
 import org.json.JSONObject
 
-private data class Document(val text: String, val formatting: String)
+internal data class Document(val text: String, val formatting: String)
 
 /** Plain Unicode text remains separately indexed. Versioned formatting ranges use Android-native spans. */
-private object DocumentFormat {
+internal object DocumentFormat {
     private fun kind(span: Any): String? = when(span) {
         is StyleSpan -> when(span.style) { Typeface.BOLD -> "bold"; Typeface.ITALIC -> "italic"; Typeface.BOLD_ITALIC -> "boldItalic"; else -> null }
         is UnderlineSpan -> "underline"
@@ -95,12 +98,17 @@ fun RichEditor(entry: Entry, ink: Color, muted: Color, accent: Color, focus: Boo
     val redo = remember(entry.id) { ArrayDeque<Document>() }
     var previous by remember(entry.id) { mutableStateOf(Document(entry.body,entry.document)) }
     var applying by remember(entry.id) { mutableStateOf(false) }
+    var historyUnits by remember(entry.id) { mutableIntStateOf(0) }
+    fun units(value:Document)=value.text.length+value.formatting.length
+    fun rememberUndo(value:Document){
+        history.addLast(value); historyUnits+=units(value)
+        while(history.size>1 && (history.size>60 || historyUnits>2_000_000))historyUnits-=units(history.removeFirst())
+    }
     fun publish(e: Editable) {
         if(applying) return
         val next = DocumentFormat.capture(e)
         if(next == previous) return
-        if(history.size >= 60) history.removeFirst()
-        history.addLast(previous); redo.clear(); previous=next
+        rememberUndo(previous); redo.clear(); previous=next
         latestUpdate(next.text,next.formatting)
     }
     fun restore(doc: Document) {
@@ -113,18 +121,22 @@ fun RichEditor(entry: Entry, ink: Color, muted: Color, accent: Color, focus: Boo
     fun runFormat(kind: String) {
         val view=editor ?: return; val e=view.text
         val a=minOf(view.selectionStart,view.selectionEnd).coerceAtLeast(0);val b=maxOf(view.selectionStart,view.selectionEnd).coerceAtLeast(0)
-        val lineStart=e.toString().lastIndexOf('\n',(a-1).coerceAtLeast(-1))+1
+        val lineStart=e.lastIndexOf('\n',a-1)+1
         when(kind) {
             "bullet" -> e.insert(lineStart,"• ")
-            "number" -> e.insert(lineStart,"1. ")
+            "number" -> {
+                val prior = if(lineStart>0)e.subSequence(e.lastIndexOf('\n',lineStart-2)+1,lineStart-1).toString() else ""
+                val index=Regex("^(\\d{1,5})\\. ").find(prior)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+                e.insert(lineStart,"${index+1}. ")
+            }
             "check" -> {
                 if(e.toString().startsWith("☐ ",lineStart))e.replace(lineStart,lineStart+2,"☑ ")
                 else if(e.toString().startsWith("☑ ",lineStart))e.replace(lineStart,lineStart+2,"☐ ")
                 else e.insert(lineStart,"☐ ")
             }
             "divider" -> e.insert(b,"\n────────\n")
-            "undo" -> if(history.isNotEmpty()){redo.addLast(previous);restore(history.removeLast())}
-            "redo" -> if(redo.isNotEmpty()){history.addLast(previous);restore(redo.removeLast())}
+            "undo" -> if(history.isNotEmpty()){redo.addLast(previous);val old=history.removeLast();historyUnits-=units(old);restore(old)}
+            "redo" -> if(redo.isNotEmpty()){rememberUndo(previous);restore(redo.removeLast())}
             else -> { DocumentFormat.toggle(e,kind,a,b);publish(e);view.invalidate() }
         }
     }
@@ -132,16 +144,24 @@ fun RichEditor(entry: Entry, ink: Color, muted: Color, accent: Color, focus: Boo
         if(!focus) {
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
                 listOf("B" to "bold","I" to "italic","U" to "underline","S" to "strike","H" to "heading","❝" to "quote","• list" to "bullet","1. list" to "number","☐" to "check","―" to "divider","Undo" to "undo","Redo" to "redo").forEach { (label,kind) ->
-                    TextButton(onClick={runFormat(kind)},contentPadding=PaddingValues(horizontal=12.dp,vertical=6.dp)) { Text(label,color=accent,fontSize=15.sp) }
+                    val accessible=when(kind){"bullet"->"Bullet list";"number"->"Numbered list";"check"->"Toggle checklist item";else->kind.replaceFirstChar(Char::uppercaseChar)}
+                    TextButton(onClick={runFormat(kind)},modifier=Modifier.semantics { contentDescription=accessible },
+                        contentPadding=PaddingValues(horizontal=12.dp,vertical=6.dp)) { Text(label,color=accent,fontSize=15.sp) }
                 }
             }
             Text("Select a passage to apply text formatting.",color=muted,fontSize=12.sp,modifier=Modifier.padding(bottom=8.dp))
         }
         AndroidView(factory={context ->
-            EditText(context).apply {
+            object : EditText(context) {
+                override fun onTextContextMenuItem(id:Int):Boolean {
+                    if (id==android.R.id.copy || id==android.R.id.cut || id==android.R.id.shareText) return true
+                    return super.onTextContextMenuItem(id)
+                }
+            }.apply {
                 background=null;setPadding(0,8,0,8);gravity=Gravity.TOP or Gravity.START
                 inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
                 imeOptions=EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+                filters=arrayOf(InputFilter.LengthFilter(maxOf(280_000,entry.body.length)))
                 textDirection=View.TEXT_DIRECTION_FIRST_STRONG
                 typeface = when(options.writingFont) {
                     "literary" -> ResourcesCompat.getFont(context,R.font.literata)
@@ -152,11 +172,36 @@ fun RichEditor(entry: Entry, ink: Color, muted: Color, accent: Color, focus: Boo
                 hint="Let the words come…";setTextColor(ink.toArgb());setHintTextColor(muted.toArgb())
                 setText(DocumentFormat.restore(previous))
                 addTextChangedListener(object:TextWatcher{
+                    var newline = -1
                     override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int){}
-                    override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){}
-                    override fun afterTextChanged(s:Editable?){s?.let(::publish)}
+                    override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){
+                        newline=if(!applying && count==1 && before==0 && s?.getOrNull(start)=='\n')start else -1
+                    }
+                    override fun afterTextChanged(s:Editable?){
+                        if(s==null || applying)return
+                        val breakAt=newline;newline=-1
+                        if(breakAt>=0) {
+                            val prior=s.subSequence(s.lastIndexOf('\n',breakAt-1)+1,breakAt).toString()
+                            val next = when {
+                                prior.startsWith("• ") && prior.length>2 -> "• "
+                                (prior.startsWith("☐ ") || prior.startsWith("☑ ")) && prior.length>2 -> "☐ "
+                                else -> Regex("^(\\d{1,5})\\. .+").find(prior)?.groupValues?.get(1)?.toIntOrNull()?.let{"${it+1}. "}
+                            }
+                            if(next!=null) {
+                                applying=true
+                                try { s.insert(breakAt+1,next); setSelection((breakAt+1+next.length).coerceAtMost(s.length)) }
+                                finally { applying=false }
+                            }
+                        }
+                        publish(s)
+                    }
                 });editor=this
             }
-        },modifier=Modifier.weight(1f).fillMaxWidth(),update={view->view.setTextColor(ink.toArgb());view.setHintTextColor(muted.toArgb())})
+        },modifier=Modifier.weight(1f).fillMaxWidth(),onRelease={view->
+            applying=true
+            view.text.clear()
+            history.clear(); redo.clear()
+            editor=null
+        },update={view->view.setTextColor(ink.toArgb());view.setHintTextColor(muted.toArgb())})
     }
 }

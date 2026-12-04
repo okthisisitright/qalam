@@ -6,9 +6,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -21,6 +23,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -82,13 +85,15 @@ internal fun PersonalControls(state: JournalState, model: JournalModel, accent: 
             if(options.wallpaper != media.id) TextButton({model.removeMedia(media)}) { Text("Remove", color=muted) }
         }
     }
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-        Text("Low-power graphics", color = muted)
-        Switch(options.graphics == "quiet", { quiet -> model.configure { it.copy(graphics = if (quiet) "quiet" else "full") } })
+    OptionRow("Graphics", options.graphics, listOf("quiet" to "Battery saver", "full" to "Balanced", "cinematic" to "Cinematic")) { choice ->
+        model.configure { it.copy(graphics = choice) }
+    }
+    OptionRow("Interface motion",options.motionLevel,listOf("full" to "Full","reduced" to "Reduced")) { choice ->
+        model.configure { it.copy(motionLevel = choice) }
     }
     HorizontalDivider(Modifier.padding(vertical = 14.dp))
     Text("Writing studio", fontSize = 20.sp)
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         listOf("literary" to "Literary", "sans" to "Sans", "system" to "System").forEach { (key, label) ->
             FilterChip(options.writingFont == key, {model.configure { it.copy(writingFont = key) }}, { Text(label) })
         }
@@ -111,6 +116,64 @@ internal fun PersonalControls(state: JournalState, model: JournalModel, accent: 
         }
     }
     PreferenceSlider("Volume", options.volume, 0..100) { value -> model.configure { it.copy(volume=value) } }
+    HorizontalDivider(Modifier.padding(vertical = 14.dp))
+    OptionRow("Lock if idle", options.idleMinutes, listOf(0 to "Off", 5 to "5 min", 15 to "15 min", 30 to "30 min")) { minutes ->
+        model.configure { it.copy(idleMinutes = minutes) }
+    }
+    Text("Leaving the app always locks the vault immediately.",color=muted,fontSize=13.sp)
+    OptionRow("Revisions retained per entry", options.revisionLimit, listOf(10 to "10", 25 to "25", 50 to "50")) { count ->
+        model.configure { it.copy(revisionLimit = count) }
+    }
+    Text("Applies when new revisions are saved.",color=muted,fontSize=13.sp)
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+        Text("Show On this day", color = muted, modifier = Modifier.weight(1f))
+        Switch(options.onThisDay, { enabled -> model.configure { it.copy(onThisDay = enabled) } })
+    }
+}
+
+@Composable
+internal fun BackupDetails(state: JournalState, model: JournalModel, muted: Color) {
+    val options = state.options
+    OptionRow("In-app backup reminder",options.reminderDays,listOf(0 to "Off",7 to "Weekly",30 to "Monthly")) { days ->
+        model.configure { it.copy(reminderDays = days) }
+    }
+    if(options.reminderDays > 0 && (options.backupDates().firstOrNull()?.let {
+            System.currentTimeMillis() - it >= options.reminderDays * 86_400_000L
+        } ?: true)) Text("A fresh encrypted backup is due.",color=muted,fontSize=14.sp)
+    var showHistory by remember { mutableStateOf(false) }
+    TextButton({showHistory=true}) { Text("Backup history") }
+    if(showHistory) AlertDialog(onDismissRequest={showHistory=false},title={Text("Verified exports")},text={
+        Column {
+            if(options.backupDates().isEmpty()) Text("No verified exports recorded in this vault.")
+            options.backupDates().forEach { at ->
+                val date = java.time.Instant.ofEpochMilli(at).atZone(java.time.ZoneId.systemDefault())
+                Text(date.format(java.time.format.DateTimeFormatter.ofPattern("d MMM yyyy · HH:mm")), modifier=Modifier.padding(vertical=4.dp))
+            }
+        }
+    },confirmButton={TextButton({showHistory=false}){Text("Close")}})
+    val context = LocalContext.current
+    var showStorage by remember { mutableStateOf(false) }
+    TextButton({showStorage=true}) { Text("Storage usage") }
+    if(showStorage) {
+        val usage by produceState<Pair<Long,Long>?>(null, state.imports.size, state.entries.size) { value = model.storageUsage() }
+        AlertDialog(onDismissRequest={showStorage=false}, title={Text("Private storage")},text={
+            val values=usage
+            if(values==null) Text("Measuring vault…") else Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                val (allocated, media)=values
+                Text("Vault on disk: ${android.text.format.Formatter.formatFileSize(context,allocated)}")
+                Text("Media within the vault: ${android.text.format.Formatter.formatFileSize(context,media)}")
+                Text("Exported backup files are managed separately.")
+            }
+        },confirmButton={TextButton({showStorage=false}) { Text("Close") }})
+    }
+}
+
+@Composable
+internal fun <T> OptionRow(label: String, active: T, options: List<Pair<T,String>>, choose: (T) -> Unit) {
+    Text(label, fontSize=14.sp)
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+        options.forEach { (key, text) -> FilterChip(key == active, { choose(key) }, { Text(text) }) }
+    }
 }
 
 @Composable

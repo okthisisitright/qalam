@@ -67,7 +67,7 @@ internal object BackupEnvelope {
 }
 
 internal object StreamingBackup {
-    private const val SCHEMA = 1
+    private const val SCHEMA = 2
     private const val MAX_RECORDS = 100_000
     private const val FIELD_LIMIT = 2 * 1024 * 1024
     private const val END = 0x51414c4d
@@ -130,8 +130,9 @@ internal object StreamingBackup {
                 }
             }
             DataInputStream(BackupEnvelope.decrypt(pushback, password).buffered()).use { input ->
-                require(input.readInt() == SCHEMA) { "Unsupported backup contents" }
-                val options = input.options()
+                val schema = input.readInt()
+                require(schema in 1..SCHEMA) { "Unsupported backup contents" }
+                val options = input.options(schema)
                 return db.withTransaction {
                     val entries = db.entries()
                     val media = db.media()
@@ -193,12 +194,20 @@ internal object StreamingBackup {
     private fun DataOutputStream.options(o: VaultOptions) {
         text(o.environment); writeBoolean(o.motion); optional(o.wallpaper); text(o.sound); writeInt(o.volume)
         text(o.graphics); writeInt(o.writingSize); writeInt(o.writingSpacing); text(o.writingFont)
+        text(o.motionLevel); writeInt(o.idleMinutes); writeBoolean(o.onThisDay); writeInt(o.revisionLimit); writeInt(o.reminderDays); text(o.backupHistory)
     }
-    private fun DataInputStream.options() = VaultOptions(environment = Environment.valueOf(text()).name, motion = readBoolean(),
-        wallpaper = optional()?.let(::uuid), sound = text().also { if (it !in setOf("off", "rain", "wind")) uuid(it) },
-        volume = readInt().also { require(it in 0..100) }, graphics = text().also { require(it in setOf("full", "quiet")) },
-        writingSize = readInt().also { require(it in 14..30) }, writingSpacing = readInt().also { require(it in 110..200) },
-        writingFont = text().also { require(it in setOf("literary", "sans", "system")) })
+    private fun DataInputStream.options(schema: Int): VaultOptions {
+        val base = VaultOptions(environment = Environment.valueOf(text()).name, motion = readBoolean(),
+            wallpaper = optional()?.let(::uuid), sound = text().also { if (it !in setOf("off", "rain", "wind")) uuid(it) },
+            volume = readInt().also { require(it in 0..100) }, graphics = text().also { require(it in setOf("full", "quiet", "cinematic")) },
+            writingSize = readInt().also { require(it in 14..30) }, writingSpacing = readInt().also { require(it in 110..200) },
+            writingFont = text().also { require(it in setOf("literary", "sans", "system")) })
+        return if (schema < 2) base else base.copy(motionLevel = text().also { require(it in setOf("full", "reduced")) },
+            idleMinutes = readInt().also { require(it in setOf(0, 5, 15, 30)) }, onThisDay = readBoolean(),
+            revisionLimit = readInt().also { require(it in setOf(10, 25, 50)) },
+            reminderDays = readInt().also { require(it in setOf(0, 7, 30)) },
+            backupHistory = text().also { history -> require(history.isEmpty() || history.split(',').let { dates -> dates.size <= 8 && dates.all { (it.toLongOrNull() ?: 0) > 0 } }) })
+    }
 
     private fun DataOutputStream.entry(e: Entry) {
         text(e.id); text(e.title); text(e.body); text(e.journalDate); writeLong(e.createdAt); writeLong(e.modifiedAt)

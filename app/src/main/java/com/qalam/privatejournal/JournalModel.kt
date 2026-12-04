@@ -6,9 +6,11 @@ import android.net.Uri
 import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.room.withTransaction
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.time.LocalDate
@@ -42,6 +44,7 @@ data class JournalState(
     val imports: List<VaultMedia> = emptyList(),
     val viewing: VaultMedia? = null,
     val importingMedia: Boolean = false,
+    val exportingEntry: Boolean = false,
     val biometricEnabled: Boolean = false
 )
 
@@ -69,9 +72,13 @@ class JournalModel(application: Application) : AndroidViewModel(application) {
     private data class MediaRequest(val kind: MediaKind, val entry: String? = null)
     private var pickerRequest: MediaRequest? = null
     private var pendingMedia: Pair<MediaRequest, Uri>? = null
+    private var entryExportRequest: String? = null
+    private var pendingEntryExport: Pair<String, Uri>? = null
     private var backupNotice: String? = null
+    private var pendingBackupDate: Long? = null
     private var authTask: Job? = null
     private var exportTask: Job? = null
+    private var openTask: Job? = null
     private var biometric: Vault.BiometricOperation? = null
     private val resolver get() = getApplication<Application>().contentResolver
 
@@ -107,6 +114,7 @@ class JournalModel(application: Application) : AndroidViewModel(application) {
         val epoch = session
         val backup = pendingRestore
         val mediaRequest = pendingMedia
+        val textRequest = pendingEntryExport
         authTask = viewModelScope.launch {
             var owned: JournalDatabase? = null
             try {
@@ -119,7 +127,16 @@ class JournalModel(application: Application) : AndroidViewModel(application) {
                             val options = if (current.restoring) {
                                 requireNotNull(resolver.openInputStream(requireNotNull(backup))).use { StreamingBackup.restore(db, it, requireNotNull(backupPassword)) }
                             } else if(creating) current.options.also { db.media().setOptions(it) } else loadOptions(db)
-                            if (mediaRequest == null) OpenVault(db, options)
+                            if (textRequest != null) {
+                                val (id, destination) = textRequest
+                                val entry = requireNotNull(db.entries().find(id)).also { require(it.deletedAt == null) }
+                                currentCoroutineContext().ensureActive()
+                                requireNotNull(resolver.openOutputStream(destination, "wt")).bufferedWriter(Charsets.UTF_8).use { writer ->
+                                    if (entry.title.isNotBlank()) { writer.write(entry.title); writer.newLine() }
+                                    writer.write(entry.journalDate); writer.newLine(); writer.newLine(); writer.write(entry.body)
+                                }
+                                OpenVault(db, options, entry)
+                            } else if (mediaRequest == null) OpenVault(db, options)
                             else {
                                 val (request, uri) = mediaRequest
                                 val item = requireNotNull(resolver.openInputStream(uri)).use { MediaStore.import(db, request.kind, request.entry, it) }
@@ -139,8 +156,10 @@ class JournalModel(application: Application) : AndroidViewModel(application) {
                 if (current.restoring) backupNotice = "Backup restored."
                 pendingRestore = null
                 pendingMedia = null
+                pendingEntryExport = null
                 enter(opened, epoch)
                 owned = null
+                if (textRequest != null) _state.value = _state.value.copy(notice = "Unencrypted text exported.")
                 if (mediaRequest != null && opened.entry == null) navigate(Route.SETTINGS)
             } catch (cancel: CancellationException) { throw cancel
             } catch (_: Exception) {
@@ -150,6 +169,7 @@ class JournalModel(application: Application) : AndroidViewModel(application) {
                     error = when {
                         current.restoring -> "Restore failed. Check both passphrases, file integrity and available storage. Existing entries were not replaced."
                         current.importingMedia -> "Import failed. Check your password, the file format, and available space."
+                        current.exportingEntry -> "Could not export the entry. Check your password and file destination."
                         else -> "Unable to open the sanctuary. Check your password and try again."
                     })
             } finally {
@@ -171,7 +191,7 @@ class JournalModel(application: Application) : AndroidViewModel(application) {
         database = db
         failures = 0; retryAfter = 0; retries.edit().clear().apply()
         _state.value = JournalState(route = Route.SANCTUARY, initialized = true,
-            environment = Environment.valueOf(opened.options.environment), motion = opened.options.motion,
+            environment = Environment.valueOf(opened.options.environment), motion = opened.options.allowsMotion,
             notice = backupNotice, options = opened.options, biometricEnabled = vault.biometricEnabled)
         observer = viewModelScope.launch {
             db.entries().observe().collect { rows ->
@@ -183,19 +203,25 @@ class JournalModel(application: Application) : AndroidViewModel(application) {
                 if (session == epoch && database === db) _state.value = _state.value.copy(imports = rows)
             }
         }
-        opened.entry?.let(::open)
+        pendingBackupDate?.let { at ->
+            pendingBackupDate = null
+            configure { it.copy(backupHistory = (listOf(at) + it.backupDates()).distinct().take(8).joinToString(",")) }
+        }
+        opened.entry?.let { display(it, Route.SANCTUARY) }
     }
 
     fun lock() {
         flushBuffered()
         session++
         authTask?.cancel(); authTask = null
+        openTask?.cancel(); openTask = null
         exportTask?.cancel(); exportTask = null
         biometric?.let { op -> viewModelScope.launch(Dispatchers.IO) { vault.discardBiometric(op) } }
         biometric = null
         entrance.reset()
         pendingRestore = null
         pendingMedia = null
+        pendingEntryExport = null
         observer?.cancel()
         observer = null
         revisionObserver?.cancel();revisionObserver=null
@@ -212,15 +238,28 @@ class JournalModel(application: Application) : AndroidViewModel(application) {
     fun navigate(route: Route) {
         if (database == null || route == Route.AUTH || route == Route.DEMO) return
         flushBuffered()
+        openTask?.cancel(); openTask = null
         // Retain the editor's source while the reverse shared-bounds transition finishes.
         // The centralized lock still drops all private state immediately.
         _state.value = _state.value.copy(route = route, error = null)
     }
 
     fun open(entry: Entry) {
-        if (database == null) return
+        val db = database ?: return
         flushBuffered()
-        val origin=if(_state.value.route==Route.EDITOR)_state.value.origin else _state.value.route
+        val origin = _state.value.route
+        val epoch = session
+        openTask?.cancel()
+        openTask = viewModelScope.launch {
+            try {
+                val full = access.withLock { db.entries().find(entry.id) }
+                if (epoch == session && _state.value.route == origin && full != null && full.deletedAt == null) display(full, origin)
+            } catch (cancel: CancellationException) { throw cancel
+            } catch (_: Exception) { if (epoch == session) report("Could not open this entry.") }
+        }
+    }
+
+    private fun display(entry: Entry, origin: Route) {
         _state.value = _state.value.copy(origin = origin, route = Route.EDITOR, selected = entry, error = null,revisions=emptyList(),editorEpoch=_state.value.editorEpoch+1, photos = emptyList())
         val db=database?:return;val epoch=session
         revisionObserver?.cancel()
@@ -237,7 +276,7 @@ class JournalModel(application: Application) : AndroidViewModel(application) {
         if (database == null) return
         val now = System.currentTimeMillis()
         val row = Entry(UUID.randomUUID().toString(), journalDate = date.toString(), createdAt = now, modifiedAt = now)
-        open(row)
+        display(row, _state.value.route)
         write(row)
     }
 
@@ -262,9 +301,10 @@ class JournalModel(application: Application) : AndroidViewModel(application) {
         val epoch = session
         pending++
         _state.value = _state.value.copy(saving = true)
+        val retention = _state.value.options.revisionLimit
         viewModelScope.launch {
             try {
-                access.withLock { db.entries().save(entry) }
+                access.withLock { db.entries().save(entry, retention) }
             } catch (_: Exception) {
                 if (epoch == session) _state.value = _state.value.copy(error = "Could not save. Check device storage.")
             } finally {
@@ -280,14 +320,45 @@ class JournalModel(application: Application) : AndroidViewModel(application) {
         if (_state.value.route == Route.EDITOR) back()
     }
 
-    fun restore(entry: Entry) = write(entry.copy(deletedAt = null))
+    fun restore(entry: Entry) = changeMetadata { it.restoreEntry(entry.id) }
+
+    fun archive(entry: Entry) = changeMetadata { it.setArchived(entry.id, !entry.archived) }
+
+    private fun changeMetadata(update: suspend (Entries) -> Unit) {
+        val db = database ?: return
+        val epoch = session
+        viewModelScope.launch {
+            try { access.withLock { update(db.entries()) } }
+            catch (_: Exception) { if(epoch == session) report("Could not update the entry.") }
+        }
+    }
+
+    fun browse(query: String, mode: String, sort: String, limit: Int) =
+        database?.entries()?.archive(query.trim().take(160), mode, sort, limit) ?: emptyFlow()
 
     fun duplicate(entry: Entry) {
-        if(database == null) return
+        val db = database ?: return
         flushBuffered()
         val now=System.currentTimeMillis()
         val copy=entry.copy(id=UUID.randomUUID().toString(),createdAt=now,modifiedAt=now,deletedAt=null,archived=false)
-        write(copy);open(copy)
+        val epoch = session
+        val origin = _state.value.origin
+        viewModelScope.launch {
+            try {
+                access.withLock { db.withTransaction {
+                    val media = db.media()
+                    val photos = media.byOwner(entry.id)
+                    require(media.totalBytes() + photos.sumOf { it.byteCount } <= MediaStore.TOTAL_LIMIT)
+                    require(media.count() + photos.size <= MediaStore.FILE_COUNT_LIMIT)
+                    db.entries().put(copy)
+                    for(photo in photos) {
+                        val id = UUID.randomUUID().toString()
+                        media.insert(photo.copy(id = id, owner = copy.id)); media.copyChunks(photo.id, id)
+                    }
+                } }
+                if (epoch == session && _state.value.selected?.id == entry.id && _state.value.route == Route.EDITOR) display(copy, origin)
+            } catch (_: Exception) { if (epoch == session) report("Could not duplicate the entry and its attachments.") }
+        }
     }
 
     fun restoreRevision(revision:Revision) {
@@ -297,7 +368,7 @@ class JournalModel(application: Application) : AndroidViewModel(application) {
         val epoch=session
         viewModelScope.launch {
             try{
-                val restored=access.withLock{db.entries().restoreRevision(current,revision)}
+                val restored=access.withLock{db.entries().restoreRevision(current,revision,_state.value.options.revisionLimit)}
                 if(epoch==session&&_state.value.selected?.id==restored.id)_state.value=_state.value.copy(selected=restored,notice="Revision restored.",editorEpoch=_state.value.editorEpoch+1)
             }catch(_:Exception){if(epoch==session)_state.value=_state.value.copy(error="Could not restore the previous revision.")}
         }
@@ -341,7 +412,7 @@ class JournalModel(application: Application) : AndroidViewModel(application) {
         val db = database ?: return
         val epoch = session
         val next = change(_state.value.options)
-        _state.value = _state.value.copy(options = next, environment = Environment.valueOf(next.environment), motion = next.motion)
+        _state.value = _state.value.copy(options = next, environment = Environment.valueOf(next.environment), motion = next.allowsMotion)
         viewModelScope.launch {
             try { access.withLock { db.media().setOptions(next) } }
             catch (_: Exception) { if (epoch == session) _state.value = _state.value.copy(error = "Could not save preferences.") }
@@ -363,6 +434,32 @@ class JournalModel(application: Application) : AndroidViewModel(application) {
         if (database != null) lock()
         pendingMedia = request to uri
         _state.value = JournalState(route = Route.AUTH, initialized = vault.initialized, importingMedia = true)
+    }
+
+    fun requestTextExport(launch: (String) -> Unit) {
+        if (database == null || _state.value.busy || _state.value.route != Route.EDITOR) return
+        val entry = _state.value.selected ?: return
+        flushBuffered()
+        entryExportRequest = entry.id
+        launch("Qalam_${entry.journalDate}.txt")
+    }
+
+    fun selectTextExport(uri: Uri?) {
+        val id = entryExportRequest ?: return
+        entryExportRequest = null
+        if (uri == null) return
+        if (database != null) lock()
+        pendingEntryExport = id to uri
+        _state.value = JournalState(route = Route.AUTH, initialized = true, exportingEntry = true)
+    }
+
+    suspend fun storageUsage(): Pair<Long, Long>? {
+        val db = database ?: return null
+        return access.withLock { withContext(Dispatchers.IO) {
+            val path = getApplication<Application>().getDatabasePath("journal.db")
+            val allocated = path.length() + File(path.path + "-wal").length() + File(path.path + "-shm").length()
+            allocated to db.media().totalBytes()
+        } }
     }
 
     fun showImage(media: VaultMedia) {
@@ -402,7 +499,7 @@ class JournalModel(application: Application) : AndroidViewModel(application) {
         val current = _state.value
         val enrollment = currentPassword != null
         val allowed = if (enrollment) database != null && current.route == Route.SETTINGS
-            else database == null && current.route == Route.AUTH && current.biometricEnabled && !current.restoring && !current.importingMedia
+            else database == null && current.route == Route.AUTH && current.biometricEnabled && !current.restoring && !current.importingMedia && !current.exportingEntry
         if (!allowed || current.busy || SystemClock.elapsedRealtime() < retryAfter) {
             currentPassword?.fill('\u0000')
             if (allowed && !current.busy) _state.value = current.copy(error = "Please wait before trying again.")
@@ -546,6 +643,9 @@ class JournalModel(application: Application) : AndroidViewModel(application) {
                     check(MessageDigest.isEqual(original, written))
                 }
                 backupNotice = "Backup exported and verified."
+                val at = System.currentTimeMillis()
+                if (database == null) pendingBackupDate = at
+                else configure { it.copy(backupHistory = (listOf(at) + it.backupDates()).distinct().take(8).joinToString(",")) }
             } catch (_: Exception) { backupNotice = "Backup export could not be verified. Do not rely on the file." }
             finally { file.delete() }
             if (database != null) _state.value = _state.value.copy(notice = backupNotice)

@@ -23,7 +23,16 @@ data class MediaChunk(val mediaId: String, val chunkIndex: Int, val data: ByteAr
 @Entity(tableName = "vault_options")
 data class VaultOptions(@PrimaryKey val id: Int = 1, val environment: String = "EVERGREEN", val motion: Boolean = true,
     val wallpaper: String? = null, val sound: String = "off", val volume: Int = 35, val graphics: String = "full",
-    val writingSize: Int = 19, val writingSpacing: Int = 138, val writingFont: String = "literary")
+    val writingSize: Int = 19, val writingSpacing: Int = 138, val writingFont: String = "literary",
+    @ColumnInfo(defaultValue = "'full'") val motionLevel: String = "full",
+    @ColumnInfo(defaultValue = "0") val idleMinutes: Int = 0,
+    @ColumnInfo(defaultValue = "1") val onThisDay: Boolean = true,
+    @ColumnInfo(defaultValue = "50") val revisionLimit: Int = 50,
+    @ColumnInfo(defaultValue = "0") val reminderDays: Int = 0,
+    @ColumnInfo(defaultValue = "''") val backupHistory: String = "") {
+    fun backupDates(): List<Long> = backupHistory.split(',').mapNotNull(String::toLongOrNull).filter { it > 0 }.take(8)
+    val allowsMotion: Boolean get() = motionLevel == "full"
+}
 
 @Dao
 interface MediaDao {
@@ -33,6 +42,9 @@ interface MediaDao {
     @Query("SELECT * FROM vault_media WHERE id > :after ORDER BY id LIMIT 1") suspend fun next(after: String): VaultMedia?
     @Query("SELECT COUNT(*) FROM vault_media") suspend fun count(): Int
     @Query("SELECT COUNT(*) FROM vault_media WHERE owner=:owner") suspend fun countPhotos(owner: String): Int
+    @Query("SELECT * FROM vault_media WHERE owner=:owner ORDER BY rowid") suspend fun byOwner(owner: String): List<VaultMedia>
+    @Query("INSERT INTO media_chunks (mediaId, chunkIndex, data) SELECT :target, chunkIndex, data FROM media_chunks WHERE mediaId=:source")
+    suspend fun copyChunks(source: String, target: String)
     @Query("SELECT COUNT(*) FROM vault_media WHERE owner IS NULL") suspend fun countImports(): Int
     @Query("SELECT COALESCE(SUM(byteCount),0) FROM vault_media") suspend fun totalBytes(): Long
     @Query("SELECT data FROM media_chunks WHERE mediaId=:id AND chunkIndex=:index") fun readChunk(id: String, index: Int): ByteArray?

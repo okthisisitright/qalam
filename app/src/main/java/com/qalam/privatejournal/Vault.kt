@@ -49,8 +49,26 @@ data class Revision(@PrimaryKey val id:String,val entryId:String,val recordedAt:
 
 @Dao
 interface Entries {
-    @Query("SELECT * FROM entries ORDER BY journalDate DESC, modifiedAt DESC")
+    @Query("SELECT id,title,substr(body,1,240) AS body,journalDate,createdAt,modifiedAt,favorite,archived,deletedAt,mood,tags,'' AS document,letterOpenDate FROM entries ORDER BY journalDate DESC, modifiedAt DESC")
     fun observe(): Flow<List<Entry>>
+    @Query("""
+        SELECT id,title,substr(body,1,240) AS body,journalDate,createdAt,modifiedAt,favorite,archived,deletedAt,mood,tags,'' AS document,letterOpenDate
+        FROM entries
+        WHERE (
+            (:mode = 'Trash' AND deletedAt IS NOT NULL) OR
+            (deletedAt IS NULL AND (
+                (:mode = 'Archived' AND archived = 1) OR
+                (archived = 0 AND (:mode = 'All' OR (:mode = 'Favorites' AND favorite = 1) OR
+                    (:mode = 'Photos' AND EXISTS (SELECT 1 FROM vault_media WHERE owner = entries.id))))
+            ))
+        ) AND (:query = '' OR instr(lower(title),lower(:query)) > 0 OR instr(lower(body),lower(:query)) > 0
+            OR instr(lower(tags),lower(:query)) > 0 OR instr(lower(mood),lower(:query)) > 0)
+        ORDER BY CASE WHEN :sort = 'Oldest' THEN journalDate END ASC,
+            CASE WHEN :sort = 'Edited' THEN modifiedAt END DESC, journalDate DESC, modifiedAt DESC, id ASC LIMIT :limit
+    """)
+    fun archive(query: String, mode: String, sort: String, limit: Int): Flow<List<Entry>>
+    @Query("UPDATE entries SET archived=:archived WHERE id=:id AND deletedAt IS NULL") suspend fun setArchived(id:String, archived:Boolean)
+    @Query("UPDATE entries SET deletedAt=NULL WHERE id=:id AND deletedAt IS NOT NULL") suspend fun restoreEntry(id:String)
     @Upsert suspend fun put(entry: Entry)
     @Query("SELECT * FROM entries WHERE id=:id") suspend fun find(id:String):Entry?
     @Query("SELECT * FROM revisions WHERE entryId=:entryId ORDER BY recordedAt DESC") fun revisions(entryId:String):Flow<List<Revision>>
@@ -58,18 +76,18 @@ interface Entries {
     @Query("SELECT MAX(recordedAt) FROM revisions WHERE entryId=:entryId") suspend fun latestRevision(entryId:String):Long?
     @Insert suspend fun insertRevision(revision:Revision)
     @Insert suspend fun insertRevisions(revisions:List<Revision>)
-    @Query("DELETE FROM revisions WHERE entryId=:entryId AND id NOT IN (SELECT id FROM revisions WHERE entryId=:entryId ORDER BY recordedAt DESC LIMIT 50)") suspend fun trimRevisions(entryId:String)
-    @Transaction suspend fun save(entry:Entry) {
+    @Query("DELETE FROM revisions WHERE entryId=:entryId AND id NOT IN (SELECT id FROM revisions WHERE entryId=:entryId ORDER BY recordedAt DESC LIMIT :limit)") suspend fun trimRevisions(entryId:String, limit:Int)
+    @Transaction suspend fun save(entry:Entry, revisionLimit:Int = 50) {
         val previous=find(entry.id)
         if(previous!=null && (previous.body.length>=12||previous.title.isNotBlank()) && (previous.body!=entry.body || previous.document!=entry.document || previous.title!=entry.title)) {
             val last=latestRevision(entry.id)
-            if(last==null || System.currentTimeMillis()-last>=120_000L){insertRevision(Revision.of(previous));trimRevisions(entry.id)}
+            if(last==null || System.currentTimeMillis()-last>=120_000L){insertRevision(Revision.of(previous));trimRevisions(entry.id, revisionLimit)}
         }
         put(entry)
     }
-    @Transaction suspend fun restoreRevision(current:Entry,revision:Revision):Entry {
+    @Transaction suspend fun restoreRevision(current:Entry,revision:Revision, revisionLimit:Int = 50):Entry {
         require(current.id==revision.entryId)
-        insertRevision(Revision.of(current));trimRevisions(current.id)
+        insertRevision(Revision.of(current));trimRevisions(current.id, revisionLimit)
         val restored=current.copy(title=revision.title,body=revision.body,document=revision.document,journalDate=revision.journalDate,
             mood=revision.mood,tags=revision.tags,letterOpenDate=revision.letterOpenDate,modifiedAt=System.currentTimeMillis())
         put(restored);return restored
@@ -88,7 +106,7 @@ interface Entries {
     suspend fun purge(id: String)
 }
 
-@Database(entities = [Entry::class, Revision::class, VaultMedia::class, MediaChunk::class, VaultOptions::class], version = 4, exportSchema = false)
+@Database(entities = [Entry::class, Revision::class, VaultMedia::class, MediaChunk::class, VaultOptions::class], version = 5, exportSchema = false)
 abstract class JournalDatabase : RoomDatabase() {
     abstract fun entries(): Entries
     abstract fun media(): MediaDao
@@ -272,6 +290,15 @@ class Vault(private val context: Context, private val testNamespace: String? = n
                     db.execSQL("CREATE INDEX index_vault_media_owner ON vault_media(owner)")
                     db.execSQL("CREATE TABLE media_chunks (mediaId TEXT NOT NULL, chunkIndex INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY(mediaId, chunkIndex), FOREIGN KEY(mediaId) REFERENCES vault_media(id) ON UPDATE NO ACTION ON DELETE CASCADE)")
                     db.execSQL("CREATE TABLE vault_options (id INTEGER NOT NULL PRIMARY KEY, environment TEXT NOT NULL, motion INTEGER NOT NULL, wallpaper TEXT, sound TEXT NOT NULL, volume INTEGER NOT NULL, graphics TEXT NOT NULL, writingSize INTEGER NOT NULL, writingSpacing INTEGER NOT NULL, writingFont TEXT NOT NULL)")
+                }
+            }, object : Migration(4, 5) {
+                override fun migrate(db:SupportSQLiteDatabase) {
+                    db.execSQL("ALTER TABLE vault_options ADD COLUMN motionLevel TEXT NOT NULL DEFAULT 'full'")
+                    db.execSQL("ALTER TABLE vault_options ADD COLUMN idleMinutes INTEGER NOT NULL DEFAULT 0")
+                    db.execSQL("ALTER TABLE vault_options ADD COLUMN onThisDay INTEGER NOT NULL DEFAULT 1")
+                    db.execSQL("ALTER TABLE vault_options ADD COLUMN revisionLimit INTEGER NOT NULL DEFAULT 50")
+                    db.execSQL("ALTER TABLE vault_options ADD COLUMN reminderDays INTEGER NOT NULL DEFAULT 0")
+                    db.execSQL("ALTER TABLE vault_options ADD COLUMN backupHistory TEXT NOT NULL DEFAULT ''")
                 }
             })
             .build()
