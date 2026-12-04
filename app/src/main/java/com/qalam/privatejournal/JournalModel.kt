@@ -260,7 +260,11 @@ class JournalModel(application: Application) : AndroidViewModel(application) {
         _state.value = _state.value.copy(route = route, error = null)
     }
 
-    fun open(entry: Entry) {
+    fun open(entry: Entry) = openJournalEntry { it.find(entry.id) }
+
+    fun openGratitude(date: LocalDate) = openJournalEntry(date) { it.latestForDay(date.toString()) }
+
+    private fun openJournalEntry(date: LocalDate? = null, find: suspend (Entries) -> Entry?) {
         val db = database ?: return
         flushBuffered()
         val origin = _state.value.route
@@ -268,10 +272,15 @@ class JournalModel(application: Application) : AndroidViewModel(application) {
         openTask?.cancel()
         openTask = viewModelScope.launch {
             try {
-                val full = access.withLock { db.entries().find(entry.id) }
-                if (epoch == session && _state.value.route == origin && full != null && full.deletedAt == null) display(full, origin)
-            } catch (cancel: CancellationException) { throw cancel
-            } catch (_: Exception) { if (epoch == session) report("Could not open this entry.") }
+                val full = access.withLock { find(db.entries()) }
+                if (epoch != session || _state.value.route != origin) return@launch
+                if (full != null && full.deletedAt == null) display(full, origin)
+                else if (date != null) create(date)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                if (epoch == session) report("Could not open this entry.")
+            }
         }
     }
 

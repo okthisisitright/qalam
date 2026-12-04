@@ -4,8 +4,9 @@ Use movement to show where content came from and where it returns. Routine forwa
 
 | Event | Implementation |
 |---|---|
-| Unlock | After successful authentication, the landscape appears and a 540 ms progress track staggers calligraphy, headline and writing action. |
+| Unlock | The Journal greeting, gratitude card and shortcut cards rise into view during a 420 ms entrance. |
 | Journal preview / studio | `entry-<UUID>` shared bounds connect the Sanctuary, Memories and the daily list to the editor. Memories retains its scroll state for the return. |
+| Calendar tiles and dock | Focused calendar tiles and destination highlights interpolate over 160 ms and 200 ms respectively. |
 | Calendar / day | `day-<ISO date>` connects the visible day cell and day header. Month and selection survive the transition. |
 | Photo / viewer | `photo-<UUID>` connects the thumbnail and image surface. Pinch and pan track input directly and clamp to the photo bounds. |
 | Environment | `environment-<name>` connects the thumbnail and preview. Palette roles and built-in artwork interpolate over 320 ms when motion is active. |

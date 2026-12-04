@@ -75,6 +75,9 @@ interface Entries {
     @Query("SELECT " + ENTRY_PREVIEW + " FROM entries WHERE " + ACTIVE_ENTRY +
         " AND journalDate = :date ORDER BY modifiedAt DESC, id LIMIT :limit")
     fun day(date: String, limit: Int): Flow<List<Entry>>
+    @Query("SELECT * FROM entries WHERE " + ACTIVE_ENTRY +
+        " AND journalDate = :date ORDER BY modifiedAt DESC, id LIMIT 1")
+    suspend fun latestForDay(date: String): Entry?
     @Query("""
         SELECT """ + ENTRY_PREVIEW + """
         FROM entries

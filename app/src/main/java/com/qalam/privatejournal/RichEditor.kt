@@ -186,11 +186,11 @@ fun RichEditor(entry: Entry, ink: Color, muted: Color, accent: Color, focus: Boo
                 textAlignment=View.TEXT_ALIGNMENT_TEXT_START
                 typeface = when(options.writingFont) {
                     "literary" -> ResourcesCompat.getFont(context,R.font.literata)
-                    "sans" -> ResourcesCompat.getFont(context,R.font.manrope)
+                    "sans" -> ResourcesCompat.getFont(context,R.font.qalam_sans)
                     else -> android.graphics.Typeface.DEFAULT
                 }
                 textSize=options.writingSize.toFloat();setLineSpacing(0f,options.writingSpacing/100f)
-                hint="Let the words come…";setTextColor(ink.toArgb());setHintTextColor(muted.toArgb())
+                hint="I’m grateful for…";setTextColor(ink.toArgb());setHintTextColor(muted.toArgb())
                 setText(DocumentFormat.restore(previous))
                 addTextChangedListener(object:TextWatcher{
                     var newline = -1

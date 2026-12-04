@@ -2,7 +2,7 @@
 
 Status: NO-GO
 
-Qalam 0.3.0-dev has a debug-signed APK for internal testing. The Android application ID remains `com.qalam.privatejournal`. See [PR #2](https://github.com/okthisisitright/qalam/pull/2) and [Android verification](https://github.com/okthisisitright/qalam/actions/runs/47309069095).
+Qalam 0.4.0-dev is the gratitude journal redesign. The verification workflow produces a debug-signed `Qalam.apk` for internal testing. The Android application ID remains `com.qalam.privatejournal`. See [PR #2](https://github.com/okthisisitright/qalam/pull/2) and [Android verification](https://github.com/okthisisitright/qalam/actions/workflows/android.yml?query=branch%3Aqalam-acceptance).
 
 ## Verified build and inherited evidence
 

@@ -1,6 +1,6 @@
 # Qalam · قلم
 
-An offline Android journal with an encrypted vault and two illustrated writing environments. The current APK is for internal testing. Production readiness is tracked in [Release readiness](docs/RELEASE_READINESS.md).
+An offline daily gratitude journal for Android with an encrypted vault, a calendar and two illustrated environments. The current APK is for internal testing. Production readiness is tracked in [Release readiness](docs/RELEASE_READINESS.md).
 
 ## Develop
 

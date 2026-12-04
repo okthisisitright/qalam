@@ -23,7 +23,7 @@ data class MediaChunk(val mediaId: String, val chunkIndex: Int, val data: ByteAr
 @Entity(tableName = "vault_options")
 data class VaultOptions(@PrimaryKey val id: Int = 1, val environment: String = "EVERGREEN", val motion: Boolean = true,
     val wallpaper: String? = null, val sound: String = "off", val volume: Int = 35, val graphics: String = "full",
-    val writingSize: Int = 19, val writingSpacing: Int = 138, val writingFont: String = "literary",
+    val writingSize: Int = 19, val writingSpacing: Int = 138, val writingFont: String = "sans",
     @ColumnInfo(defaultValue = "'full'") val motionLevel: String = "full",
     @ColumnInfo(defaultValue = "0") val idleMinutes: Int = 0,
     @ColumnInfo(defaultValue = "1") val onThisDay: Boolean = true,

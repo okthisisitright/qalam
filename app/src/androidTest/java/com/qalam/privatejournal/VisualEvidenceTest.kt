@@ -118,12 +118,17 @@ class VisualEvidenceTest {
         compose.waitUntil(15_000){compose.onAllNodesWithText("‹ Back").fetchSemanticsNodes().isNotEmpty()}
         capture("04-writing-studio", "Focus")
         compose.onNodeWithText("‹ Back").performClick()
-        compose.onNodeWithText("Memories",substring=false).performScrollTo().performClick()
+        compose.onNodeWithText("Memories",substring=false).performClick()
         capture("05-memories", "Search your journal")
         compose.onNodeWithText("‹ Sanctuary").performClick()
-        compose.onNodeWithText("Calendar",substring=false).performScrollTo().performClick()
+        compose.onNodeWithText("Calendar",substring=false).performClick()
         capture("06-calendar", "Today")
-        compose.onNodeWithText("‹ Sanctuary").performClick()
+        val today = java.time.LocalDate.now()
+        val dateLabel = today.format(java.time.format.DateTimeFormatter.ofPattern("EEEE, d MMMM yyyy"))
+        compose.onNodeWithContentDescription("$dateLabel, 1 entry").performScrollTo().performClick()
+        capture("06b-calendar-day", "Continue writing")
+        compose.onNodeWithText("‹ Calendar").performClick()
+        compose.onNodeWithText("Journal", substring = false).performClick()
         compose.onNodeWithText("Settings",substring=false).performScrollTo().performClick()
         capture("07-settings", "Living environment")
         compose.onNodeWithText("Export encrypted backup").performScrollTo().performClick()
@@ -133,8 +138,8 @@ class VisualEvidenceTest {
         capture("08-reverie-preview", "Make this my sanctuary")
         compose.onNodeWithText("Make this my sanctuary").performClick()
         compose.onNodeWithText("‹ Sanctuary").performScrollTo().performClick()
-        capture("09-reverie", "Begin writing")
-        compose.onNodeWithText("Begin writing").performClick()
+        capture("09-reverie", "Continue writing")
+        compose.onNodeWithText("Continue writing").performClick()
         compose.onNode(hasSetTextAction()).performTextInput("A synthetic afternoon")
         val words = "The paths looked quiet after the rain.\nصبح بخیر\nأهلاً وسهلاً"
         compose.activityRule.scenario.onActivity { activity ->
@@ -159,7 +164,7 @@ class VisualEvidenceTest {
         compose.onNodeWithText("Password",substring=false).performTextInput("synthetic-visual-password")
         compose.onNodeWithText("Enter",substring=false).performScrollTo().performClick()
         compose.waitUntil(30_000) { compose.onAllNodesWithText("A synthetic afternoon", substring=false).fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithText("Memories",substring=false).performScrollTo().performClick()
+        compose.onNodeWithText("Memories",substring=false).performClick()
         compose.onNodeWithText("A synthetic afternoon",substring=false).performClick()
         compose.waitUntil(15_000) { compose.onAllNodesWithText("Focus", substring=false).fetchSemanticsNodes().isNotEmpty() }
         compose.activityRule.scenario.onActivity { activity ->
