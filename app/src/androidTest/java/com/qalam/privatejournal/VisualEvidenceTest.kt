@@ -36,8 +36,10 @@ class VisualEvidenceTest {
     }
 
     private fun capture(name: String, expectedText: String) {
-        val expected = compose.onNodeWithText(expectedText, substring = false).assertIsDisplayed()
+        val expected = compose.onNodeWithText(expectedText, substring = false)
+        compose.waitUntil(15_000) { runCatching { expected.isDisplayed() }.getOrDefault(false) }
         compose.waitForIdle()
+        expected.assertIsDisplayed()
         val view = (expected.fetchSemanticsNode().root as ViewRootForTest).view
         val instrumentation=InstrumentationRegistry.getInstrumentation()
         val directory=(InstrumentationRegistry.getArguments().getString("additionalTestOutputDir")?.let(::File)
