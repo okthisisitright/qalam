@@ -43,6 +43,13 @@ android {
         proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
         signingConfigs.findByName("production")?.let { signingConfig = it }
     } }
+    if (providers.gradleProperty("qalamProfile").isPresent) {
+        buildTypes.create("profile") {
+            initWith(buildTypes.getByName("release"))
+            signingConfig = signingConfigs.getByName("debug")
+        }
+        testBuildType = "profile"
+    }
 }
 dependencies {
     implementation(platform("androidx.compose:compose-bom:2025.05.01"))

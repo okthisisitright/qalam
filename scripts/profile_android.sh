@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+package=com.qalam.privatejournal
+report=app/build/qalam-profile
+runner="$package.test/androidx.test.runner.AndroidJUnitRunner"
+test_class="$package.InteractionProfileTest"
+recording=/sdcard/qalam-synthetic-motion.mp4
+mkdir -p "$report"
+adb install -r app/build/outputs/apk/profile/app-profile.apk
+adb install -r app/build/outputs/apk/androidTest/profile/app-profile-androidTest.apk
+adb shell cmd package compile -m speed -f "$package"
+adb shell cmd connectivity airplane-mode enable
+adb shell settings put system peak_refresh_rate 60.0
+
+adb shell wm size > "$report/emulator.txt"
+adb shell wm density >> "$report/emulator.txt"
+adb shell getprop ro.build.version.sdk >> "$report/emulator.txt"
+for trial in 1 2 3 4 5; do
+    adb shell am force-stop "$package"
+    adb shell am start -W -n "$package/.MainActivity"
+done > "$report/cold-launch.txt"
+
+run_profile() {
+    local mode=$1
+    adb shell pm clear "$package"
+    adb shell am instrument -w -e class "$test_class" -e qalamProfile "$mode" "$runner" |
+        tee "$report/$mode.txt"
+    grep -q 'OK (1 test)' "$report/$mode.txt"
+}
+run_profile measure
+adb logcat -d -s QalamProfile:I > "$report/frame-times.txt"
+adb shell rm -f "$recording"
+adb shell screenrecord --time-limit 85 --bit-rate 4500000 "$recording" &
+recorder=$!
+stop_recording() {
+    adb shell pkill -INT -x screenrecord || true
+    wait "$recorder" || true
+    adb pull "$recording" "$report/qalam-motion.mp4" || true
+}
+trap stop_recording EXIT
+run_profile record
