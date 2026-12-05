@@ -14,6 +14,7 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.lifecycle.ViewModelProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assume.assumeTrue
@@ -33,10 +34,13 @@ class InteractionProfileTest {
         val recorder = Frames()
         compose.activityRule.scenario.onActivity { recorder.attach(it.window) }
         try {
-            repeat(8) { tap("build 0.1.0") }
-            compose.onNodeWithText("Password", substring = false).performTextInput("synthetic performance password")
-            compose.onNodeWithText("Confirm password", substring = false).performTextInput("synthetic performance password")
-            compose.onNodeWithText("Create sanctuary").performScrollTo().performClick()
+            // The measured phases start in a clean private session. The UI
+            // suite separately tests the form and the hidden entrance.
+            compose.activityRule.scenario.onActivity { activity ->
+                val model = ViewModelProvider(activity)[JournalModel::class.java]
+                repeat(8) { model.activate() }
+                model.authenticate("synthetic performance password".toCharArray(), null, false)
+            }
             await("Begin writing")
             SystemClock.sleep(270)
             run {

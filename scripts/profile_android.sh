@@ -31,9 +31,10 @@ run_profile() {
     grep -q 'OK (1 test)' "$report/$mode.txt"
 }
 adb logcat -c
+result=0
 if ! run_profile measure; then
     adb logcat -d > "$report/emulator-log.txt"
-    exit 1
+    result=1
 fi
 adb logcat -d -s QalamProfile:I > "$report/frame-times.txt"
 adb shell rm -f "$recording"
@@ -49,5 +50,6 @@ stop_recording() {
 trap stop_recording EXIT
 if ! run_profile record; then
     adb logcat -d > "$report/recording-log.txt"
-    exit 1
+    result=1
 fi
+exit "$result"

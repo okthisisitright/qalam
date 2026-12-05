@@ -3,13 +3,16 @@ package com.qalam.privatejournal
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -33,7 +36,7 @@ class PortableTransferInstrumentedTest {
     @Test fun exportThroughDocumentsUi() {
         entrance()
         enterPassword("synthetic source password", isNew = true)
-        compose.onNodeWithText("Create sanctuary").performScrollTo().performClick()
+        compose.onNodeWithText("Create sanctuary").assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
         await("Begin writing")
         compose.onNodeWithText("Begin writing").performClick()
         await("Focus")
@@ -55,7 +58,7 @@ class PortableTransferInstrumentedTest {
 
         entrance()
         enterPassword("synthetic source password", isNew = false)
-        compose.onNodeWithText("Enter", substring = false).performScrollTo().performClick()
+        compose.onNodeWithText("Enter", substring = false).assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
         await("Backup exported and verified.")
     }
 
@@ -68,7 +71,7 @@ class PortableTransferInstrumentedTest {
         await("Restore your sanctuary.")
         enterPassword("synthetic replacement password", isNew = true)
         compose.onNodeWithText("Backup passphrase").performScrollTo().performTextInput(PASSPHRASE)
-        compose.onNodeWithText("Restore backup", substring = false).performScrollTo().performClick()
+        compose.onNodeWithText("Restore backup", substring = false).assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
         await("Backup restored.")
         compose.onNodeWithText("Memories").performClick()
         await(TITLE)

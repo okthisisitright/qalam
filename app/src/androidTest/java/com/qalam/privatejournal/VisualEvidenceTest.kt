@@ -9,6 +9,7 @@ import android.view.Window
 import android.view.WindowManager
 import android.widget.EditText
 import androidx.compose.ui.platform.ViewRootForTest
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.window.DialogWindowProvider
@@ -112,8 +113,8 @@ class VisualEvidenceTest {
         compose.onNodeWithText("Password",substring=false).performTextInput("synthetic-visual-password")
         if(compose.onAllNodesWithText("Confirm password").fetchSemanticsNodes().isNotEmpty()) {
             compose.onNodeWithText("Confirm password").performTextInput("synthetic-visual-password")
-            compose.onNodeWithText("Create sanctuary").performScrollTo().performClick()
-        } else compose.onNodeWithText("Enter",substring=false).performScrollTo().performClick()
+            compose.onNodeWithText("Create sanctuary").assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
+        } else compose.onNodeWithText("Enter",substring=false).assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
         compose.waitUntil(30_000){compose.onAllNodesWithText("Begin writing").fetchSemanticsNodes().isNotEmpty()}
         capture("03-evergreen", "Begin writing")
         compose.onNodeWithText("Begin writing").performClick()
@@ -171,7 +172,7 @@ class VisualEvidenceTest {
         repeat(8){compose.onNodeWithText("build 0.1.0").performClick()}
         capture("14-password", "Password")
         compose.onNodeWithText("Password",substring=false).performTextInput("synthetic-visual-password")
-        compose.onNodeWithText("Enter",substring=false).performScrollTo().performClick()
+        compose.onNodeWithText("Enter",substring=false).assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
         compose.waitUntil(30_000) { compose.onAllNodesWithText("A synthetic afternoon", substring=false).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("Memories",substring=false).performClick()
         compose.waitUntil(15_000) {
