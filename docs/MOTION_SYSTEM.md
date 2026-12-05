@@ -1,7 +1,17 @@
-# Motion system — draft
+# Motion system
 
-Motion exists for continuity, orientation, or feedback; typing remains immediate. Prefer a 0.975 press scale and a restrained damped spring. Routine transitions should settle in 180–300 ms, with a faster exit. Preserve the originating entry identity with `entry-<UUID>` for shared bounds. Reduced motion disables route travel, shared bounds and drifting clouds.
+The dock stays in the authenticated composition while destinations change. A single drawn capsule follows three spring-driven values for position, width and radius. Another tap retargets the current spring. Icon tint and lift follow the moving capsule, and the destination enters in the direction of travel. The dock leaves the editor and viewer by translating below the viewport.
 
-Authentication reveal should sequence landscape, brand, headline and controls without revealing private content early. Lock removes the private composables immediately. Separate the editor from ambient rendering to preserve typing performance. Plan shared bounds for calendar-to-day, image-to-viewer and environment thumbnail-to-preview; these additional shared transitions have not been implemented or recorded yet.
+| Interaction | Implementation |
+|---|---|
+| Journal preview | The preview's entry ID connects its bounds to the editor. The saved scroll position supplies a return destination. |
+| Gratitude | A date connects to the dated header. Month changes slide in the browsing direction and a horizontal drag gives immediate resistance. |
+| Photograph | The thumbnail and viewer use the photo ID as a shared transition key. The viewer uses the cached thumbnail while loading its full preview. Pinch and pan stay native, and a downward drag at original size closes the viewer. |
+| Menus | Compose popups are anchored to the entry, format, sort and photo controls. |
+| Environments | The preview and its thumbnail share bounds. Artwork crossfades while the theme's paper and ink colors interpolate. Only the visible environment preview runs ambient motion. |
+| Press | Surfaces compress by a few percent and spring back. Keyboard input has no decorative animation. |
+| Lock | The private composition is removed immediately. No private destination or scroll position is restored from Android state. |
 
-The code now contains spring press feedback, private route transitions, shared bounds for entry previews, calendar days and environment thumbnails, gentle atmospheric drift and a 540 ms coordinated brand/headline/action authentication reveal. System animator settings and the app's motion toggle disable ambient animation. Image attachment transitions, thorough runtime interruption checks, reverse-transition QA and recordings remain open; do not call this completed motion design.
+The app follows Android's animator setting and Qalam's reduced-motion control. The reduced setting uses immediate positions and still provides navigation, date selection and gestures. The profiling workflow records synthetic Android interactions and publishes the video separately from the frame samples.
+
+The requested motion skills informed interruptible springs, paired shared transitions, trigger-relative popups, and compositor-only position changes for routine interaction. The dates and entries use size transitions to convey their connection.

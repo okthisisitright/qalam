@@ -9,14 +9,17 @@ import android.text.SpannableStringBuilder
 import android.text.TextWatcher
 import android.text.style.*
 import android.view.Gravity
+import android.view.ActionMode
+import android.view.Menu
+import android.view.MenuItem
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -31,6 +34,22 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal data class Document(val text: String, val formatting: String)
+internal data class FormatRange(val kind: String, val start: Int, val end: Int)
+internal data class WritingSnapshot(val text: String, val ranges: List<FormatRange>) {
+    fun encode(): Document {
+        val serialized = JSONArray()
+        ranges.sortedWith(compareBy(FormatRange::start, FormatRange::end, FormatRange::kind)).forEach { range ->
+            serialized.put(JSONObject().put("type", range.kind).put("start", range.start).put("end", range.end))
+        }
+        return Document(text, JSONObject().put("version", 1).put("ranges", serialized).toString())
+    }
+
+    fun formattedText(): SpannableStringBuilder = SpannableStringBuilder(text).apply {
+        ranges.forEach { range ->
+            DocumentFormat.newSpan(range.kind)?.let { setSpan(it, range.start, range.end, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE) }
+        }
+    }
+}
 
 /** Plain Unicode text remains separately indexed. Versioned formatting ranges use Android-native spans. */
 internal object DocumentFormat {
@@ -52,14 +71,20 @@ internal object DocumentFormat {
         "quote" -> QuoteSpan(0xff759184.toInt())
         else -> null
     }
-    fun capture(text: Editable): Document {
-        val ranges = JSONArray()
-        text.getSpans(0, text.length, Any::class.java).mapNotNull { span ->
-            kind(span)?.let { Triple(it, text.getSpanStart(span), text.getSpanEnd(span)) }
-        }.filter { it.second >= 0 && it.third > it.second }.sortedWith(compareBy({ it.second }, { it.third }, { it.first }))
-            .forEach { (type,start,end) -> ranges.put(JSONObject().put("type",type).put("start",start).put("end",end)) }
-        return Document(text.toString(), JSONObject().put("version",1).put("ranges",ranges).toString())
+    fun snapshot(text: Editable): WritingSnapshot {
+        val ranges = buildList {
+            for (span in text.getSpans(0, text.length, Any::class.java)) {
+                val type = kind(span) ?: continue
+                if (text.getSpanFlags(span) and Spannable.SPAN_COMPOSING != 0) continue
+                val start = text.getSpanStart(span)
+                val end = text.getSpanEnd(span)
+                if (start >= 0 && end > start) add(FormatRange(type, start, end))
+            }
+        }
+        return WritingSnapshot(text.toString(), ranges)
     }
+
+    fun capture(text: Editable): Document = snapshot(text).encode()
     fun restore(document: Document): SpannableStringBuilder {
         val output = SpannableStringBuilder(document.text)
         if(document.formatting.isBlank()) return output
@@ -90,34 +115,14 @@ internal object DocumentFormat {
 }
 
 @Composable
-fun RichEditor(entry: Entry, ink: Color, muted: Color, accent: Color, focus: Boolean, modifier: Modifier = Modifier,
-    options: VaultOptions = VaultOptions(), update: (String,String)->Unit) {
-    val latestUpdate by rememberUpdatedState(update)
+internal fun RichEditor(
+    entry: Entry, ink: Color, muted: Color, accent: Color, focus: Boolean,
+    modifier: Modifier = Modifier, options: VaultOptions, draft: WritingSnapshot?, hint: String,
+    changed: (() -> WritingSnapshot) -> Unit,
+) {
+    val latestChanged by rememberUpdatedState(changed)
     var editor by remember(entry.id) { mutableStateOf<EditText?>(null) }
-    val history = remember(entry.id) { ArrayDeque<Document>() }
-    val redo = remember(entry.id) { ArrayDeque<Document>() }
-    var previous by remember(entry.id) { mutableStateOf(Document(entry.body,entry.document)) }
-    var applying by remember(entry.id) { mutableStateOf(false) }
-    var historyUnits by remember(entry.id) { mutableIntStateOf(0) }
-    fun units(value:Document)=value.text.length+value.formatting.length
-    fun rememberUndo(value:Document){
-        history.addLast(value); historyUnits+=units(value)
-        while(history.size>1 && (history.size>60 || historyUnits>2_000_000))historyUnits-=units(history.removeFirst())
-    }
-    fun publish(e: Editable) {
-        if(applying) return
-        val next = DocumentFormat.capture(e)
-        if(next == previous) return
-        rememberUndo(previous); redo.clear(); previous=next
-        latestUpdate(next.text,next.formatting)
-    }
-    fun restore(doc: Document) {
-        val view=editor ?: return
-        applying=true
-        val position=view.selectionStart.coerceAtLeast(0)
-        view.setText(DocumentFormat.restore(doc)); view.setSelection(position.coerceAtMost(view.text.length))
-        previous=doc; applying=false; latestUpdate(doc.text,doc.formatting)
-    }
+    val snapshot = remember(entry.id) { { DocumentFormat.snapshot(requireNotNull(editor).text) } }
     fun runFormat(kind: String) {
         val view=editor ?: return; val e=view.text
         val a=minOf(view.selectionStart,view.selectionEnd).coerceAtLeast(0);val b=maxOf(view.selectionStart,view.selectionEnd).coerceAtLeast(0)
@@ -130,26 +135,45 @@ fun RichEditor(entry: Entry, ink: Color, muted: Color, accent: Color, focus: Boo
                 e.insert(lineStart,"${index+1}. ")
             }
             "check" -> {
-                if(e.toString().startsWith("☐ ",lineStart))e.replace(lineStart,lineStart+2,"☑ ")
-                else if(e.toString().startsWith("☑ ",lineStart))e.replace(lineStart,lineStart+2,"☐ ")
+                if(e.startsWith("☐ ",lineStart))e.replace(lineStart,lineStart+2,"☑ ")
+                else if(e.startsWith("☑ ",lineStart))e.replace(lineStart,lineStart+2,"☐ ")
                 else e.insert(lineStart,"☐ ")
             }
             "divider" -> e.insert(b,"\n────────\n")
-            "undo" -> if(history.isNotEmpty()){redo.addLast(previous);val old=history.removeLast();historyUnits-=units(old);restore(old)}
-            "redo" -> if(redo.isNotEmpty()){rememberUndo(previous);restore(redo.removeLast())}
-            else -> { DocumentFormat.toggle(e,kind,a,b);publish(e);view.invalidate() }
+            "undo" -> view.onTextContextMenuItem(android.R.id.undo)
+            "redo" -> view.onTextContextMenuItem(android.R.id.redo)
+            else -> if (b > a) {
+                DocumentFormat.toggle(e,kind,a,b)
+                latestChanged(snapshot)
+                view.invalidate()
+            }
         }
     }
     Column(modifier.fillMaxWidth()) {
-        if(!focus) {
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
-                listOf("B" to "bold","I" to "italic","U" to "underline","S" to "strike","H" to "heading","❝" to "quote","• list" to "bullet","1. list" to "number","☐" to "check","―" to "divider","Undo" to "undo","Redo" to "redo").forEach { (label,kind) ->
-                    val accessible=when(kind){"bullet"->"Bullet list";"number"->"Numbered list";"check"->"Toggle checklist item";else->kind.replaceFirstChar(Char::uppercaseChar)}
-                    TextButton(onClick={runFormat(kind)},modifier=Modifier.semantics { contentDescription=accessible },
-                        contentPadding=PaddingValues(horizontal=12.dp,vertical=6.dp)) { Text(label,color=accent,fontSize=15.sp) }
+        if (!focus) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                listOf("B" to "bold", "I" to "italic", "U" to "underline").forEach { (label, kind) ->
+                    TextButton(onClick = { runFormat(kind) }, modifier = Modifier.semantics {
+                        contentDescription = kind.replaceFirstChar(Char::uppercaseChar)
+                    }, contentPadding = PaddingValues(horizontal = 10.dp)) {
+                        Text(label, color = accent, fontSize = 16.sp)
+                    }
+                }
+                var optionsOpen by remember { mutableStateOf(false) }
+                Box {
+                    TextButton({ optionsOpen = true }) { Text("Format", color = accent) }
+                    DropdownMenu(optionsOpen, { optionsOpen = false }) {
+                        listOf("Strikethrough" to "strike", "Heading" to "heading", "Quote" to "quote",
+                            "Bullet list" to "bullet", "Numbered list" to "number", "Checklist" to "check",
+                            "Divider" to "divider", "Undo" to "undo", "Redo" to "redo").forEach { (label, kind) ->
+                            DropdownMenuItem(text = { Text(label) }, onClick = {
+                                optionsOpen = false
+                                runFormat(kind)
+                            })
+                        }
+                    }
                 }
             }
-            Text("Select a passage to apply text formatting.",color=muted,fontSize=12.sp,modifier=Modifier.padding(bottom=8.dp))
         }
         AndroidView(factory={context ->
             object : EditText(context) {
@@ -159,26 +183,47 @@ fun RichEditor(entry: Entry, ink: Color, muted: Color, accent: Color, focus: Boo
                 }
             }.apply {
                 background=null;setPadding(0,8,0,8);gravity=Gravity.TOP or Gravity.START
+                isSaveEnabled = false
+                importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+                customSelectionActionModeCallback = object : ActionMode.Callback {
+                    override fun onCreateActionMode(mode: ActionMode, menu: Menu) = true
+                    override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean {
+                        menu.removeItem(android.R.id.copy)
+                        menu.removeItem(android.R.id.cut)
+                        menu.removeItem(android.R.id.shareText)
+                        for (index in menu.size() - 1 downTo 0) {
+                            val item = menu.getItem(index)
+                            if (item.intent != null) item.isVisible = false
+                        }
+                        return true
+                    }
+                    override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean = item.intent != null
+                    override fun onDestroyActionMode(mode: ActionMode) = Unit
+                }
                 inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
                 imeOptions=EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
                 filters=arrayOf(InputFilter.LengthFilter(maxOf(280_000,entry.body.length)))
                 textDirection=View.TEXT_DIRECTION_FIRST_STRONG
+                textAlignment=View.TEXT_ALIGNMENT_TEXT_START
                 typeface = when(options.writingFont) {
                     "literary" -> ResourcesCompat.getFont(context,R.font.literata)
-                    "sans" -> ResourcesCompat.getFont(context,R.font.manrope)
+                    "sans" -> ResourcesCompat.getFont(context,R.font.qalam_sans)
                     else -> android.graphics.Typeface.DEFAULT
                 }
                 textSize=options.writingSize.toFloat();setLineSpacing(0f,options.writingSpacing/100f)
-                hint="Let the words come…";setTextColor(ink.toArgb());setHintTextColor(muted.toArgb())
-                setText(DocumentFormat.restore(previous))
+                setHint(hint)
+                setTextColor(ink.toArgb())
+                setHintTextColor(muted.toArgb())
+                setText(draft?.formattedText() ?: DocumentFormat.restore(Document(entry.body, entry.document)))
                 addTextChangedListener(object:TextWatcher{
+                    var applying = false
                     var newline = -1
                     override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int){}
                     override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){
                         newline=if(!applying && count==1 && before==0 && s?.getOrNull(start)=='\n')start else -1
                     }
                     override fun afterTextChanged(s:Editable?){
-                        if(s==null || applying)return
+                        if(s==null || applying || editor == null)return
                         val breakAt=newline;newline=-1
                         if(breakAt>=0) {
                             val prior=s.subSequence(s.lastIndexOf('\n',breakAt-1)+1,breakAt).toString()
@@ -193,15 +238,16 @@ fun RichEditor(entry: Entry, ink: Color, muted: Color, accent: Color, focus: Boo
                                 finally { applying=false }
                             }
                         }
-                        publish(s)
+                        latestChanged(snapshot)
                     }
                 });editor=this
             }
-        },modifier=Modifier.weight(1f).fillMaxWidth(),onRelease={view->
-            applying=true
+        },modifier=Modifier.weight(1f).fillMaxWidth(),onRelease={view ->
+            editor = null
             view.text.clear()
-            history.clear(); redo.clear()
-            editor=null
-        },update={view->view.setTextColor(ink.toArgb());view.setHintTextColor(muted.toArgb())})
+        },update={view ->
+            if (view.currentTextColor != ink.toArgb()) view.setTextColor(ink.toArgb())
+            if (view.currentHintTextColor != muted.toArgb()) view.setHintTextColor(muted.toArgb())
+        })
     }
 }

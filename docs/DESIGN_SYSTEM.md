@@ -1,19 +1,18 @@
-# Qalam design system — working specification
+# Qalam design system
 
-Qalam is a personal folio opened into a painted landscape. The dominant motif is ink against pale natural paper, not a dashboard of widgets. The supplied Reflect editorial screenshot and atmospheric pastel mobile references inform the asymmetric hero, typography, generous spacing, and locally painted environments. The decoy deliberately uses ordinary platform styling; the private interface does not inherit its visual language.
+The private experience has three destinations. Journal opens the daily gratitude prompt and personal notes. Calendar browses gratitude by date. Memories is a searchable archive of both.
 
-| Semantic role | Evergreen | Reverie |
-|---|---|---|
-| Paper | `#F5F6EC` | `#F7F0F6` |
-| Ink | `#253C32` | `#473C52` |
-| Secondary ink | `#52685A` | `#6E5D76` |
-| Action accent | `#38634D` | `#775D83` |
-| Atmosphere | Blue-green sky, green meadow | Lavender dusk, peach shoreline |
+| Surface | Composition |
+|---|---|
+| Journal | Existing pastel atmosphere, time-of-day greeting and illustrated gratitude panel with a quiet New note action. |
+| Calendar | A translucent month surface over peach and mint. Dates with writing have a tint and a marker. Empty dates share the background and the weekly lines. |
+| Day | A dated editorial heading above the day’s entries and one writing action. |
+| Memories | Chronological rows, date columns and hairlines. Extra actions are in the entry menu. |
+| Writing | Low-contrast paper, an unboxed title, native text and a compact formatting row. |
+| Settings | Paired landscape swatches, a simple writing section, backup and privacy controls. |
 
-Typography: Literata (static regular optical-size 20 instance of the original variable font) for literary headlines and the native document editor; Manrope for controls, dates, labels and system copy. Fonts are bundled locally and the SIL Open Font License 1.1 files are included both in `docs/licenses/` and inside the APK. Arabic and Urdu rely on Android's local script fallback when glyphs are absent in the Latin fonts. Run a device-specific typography/RTL and large-text audit before release.
+Evergreen uses dark green ink and meadow artwork. Reverie pairs plum ink with the shoreline. Both use the supplied Qalam emblem and locally bundled artwork. The atmosphere is a backdrop to the composition. Cards, outlines and layers appear where they mark an action, indicate selection or group related material.
 
-The private home opens with a full-bleed original art panel, calligraphy, date, and one writing action; recent thoughts are a low-chrome chronological list on opaque paper. Use larger title typography only to communicate hierarchy. Use the environment palette consistently across surfaces, labels and accents, with no uncontrolled visual variants.
+Google Sans provides functional labels, navigation and body text. The header scale is 34 sp and everyday body text is 15–17 sp, with a 19 sp default native writing size. Literata appears in date and month headings and remains available in the writing preferences. The type audit checked the variable font weight mappings, paragraph measure, line height, truncation and local script fallback. The editor uses the Android text direction and font scale.
 
-Touch targets should be at least 48dp, padding in deliberate multiples of 4dp where practical, and transitions are defined in `MOTION_SYSTEM.md`. The writing plane prioritizes stable selection, IME response, text contrast and no ambient rendering. System font scaling and reduced motion remain release gates.
-
-Status: implemented working direction, not approved final visual QA. Synthetic emulator captures and refinement must verify the actual layouts before production readiness.
+The retrofit preserves existing Compose components and native rendering. The focused visual reference review, component inventory and type checks are recorded in [Reference analysis](REFERENCE_ANALYSIS.md) and [Motion system](MOTION_SYSTEM.md).

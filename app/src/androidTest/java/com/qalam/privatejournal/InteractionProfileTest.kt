@@ -1,0 +1,173 @@
+package com.qalam.privatejournal
+
+import android.content.Context
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.SystemClock
+import android.view.FrameMetrics
+import android.view.View
+import android.view.ViewGroup
+import android.view.Window
+import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.lifecycle.ViewModelProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assume.assumeTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.ceil
+
+@RunWith(AndroidJUnit4::class)
+class InteractionProfileTest {
+    @get:Rule val compose = createAndroidComposeRule<MainActivity>()
+
+    @Test fun journalInteraction() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("qalamProfile") == "measure")
+        val recorder = Frames()
+        compose.activityRule.scenario.onActivity { recorder.attach(it.window) }
+        try {
+            // The measured phases start in a clean private session. The UI
+            // suite separately tests the form and the hidden entrance.
+            compose.activityRule.scenario.onActivity { activity ->
+                val model = ViewModelProvider(activity)[JournalModel::class.java]
+                repeat(8) { model.activate() }
+                model.authenticate("synthetic performance password".toCharArray(), null, false)
+            }
+            await("Begin writing")
+            SystemClock.sleep(270)
+            run {
+                tap("Begin writing")
+                await("Focus")
+                val content = buildString {
+                    repeat(1_500) { append("Morning light reached the windowsill. I noticed the sound of rain and the warmth of tea.\n") }
+                }
+                lateinit var editor: EditText
+                compose.activityRule.scenario.onActivity {
+                    editor = requireNotNull(findEditor(it.window.decorView))
+                    editor.setText(content)
+                    for (index in 0 until 750) {
+                        val start = index * 174
+                        editor.text.setSpan(android.text.style.StyleSpan(1), start, start + 11, 33)
+                    }
+                    editor.setSelection(editor.length())
+                }
+                SystemClock.sleep(1500)
+                recorder.phase("keyboard") {
+                    compose.activityRule.scenario.onActivity {
+                        editor.requestFocus()
+                        (it.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(editor, InputMethodManager.SHOW_IMPLICIT)
+                    }
+                    SystemClock.sleep(650)
+                }
+                val commits = mutableListOf<Long>()
+                recorder.phase("typing") {
+                    lateinit var connection: android.view.inputmethod.InputConnection
+                    compose.activityRule.scenario.onActivity { connection = editor.onCreateInputConnection(EditorInfo())!! }
+                    repeat(125) {
+                        compose.activityRule.scenario.onActivity {
+                            val start = System.nanoTime()
+                            check(connection.commitText("x", 1))
+                            commits += System.nanoTime() - start
+                        }
+                        SystemClock.sleep(22)
+                    }
+                    SystemClock.sleep(750)
+                }
+                check(editor.length() == content.length + 125)
+                summarize("ime_commit", commits)
+                compose.activityRule.scenario.onActivity {
+                    val manager = it.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+                    manager.hideSoftInputFromWindow(editor.windowToken, 0)
+                }
+                tap("‹ Back")
+            }
+            recorder.phase("navigation") {
+                tap("Calendar")
+                await("Today")
+                SystemClock.sleep(270)
+                tap("Memories")
+                await("Search your journal")
+                SystemClock.sleep(270)
+                tap("Journal")
+                await("Continue writing")
+                SystemClock.sleep(270)
+                tap("Calendar")
+                val date = java.time.LocalDate.now()
+                val dateLabel = date.format(java.time.format.DateTimeFormatter.ofPattern("EEEE, d MMMM yyyy"))
+                val day = compose.onNodeWithContentDescription(dateLabel, substring = true)
+                day.performScrollTo().performClick()
+                await("‹ Calendar")
+                SystemClock.sleep(270)
+                tap("Continue writing")
+                await("Focus")
+                SystemClock.sleep(270)
+                tap("‹ Back")
+                tap("‹ Calendar")
+            }
+            recorder.phase("month_scrolling") {
+                repeat(3) {
+                    compose.onNodeWithContentDescription("Next month").performClick()
+                    SystemClock.sleep(270)
+                }
+                tap("Today")
+                val calendar = compose.onNodeWithText("Today")
+                calendar.performTouchInput { swipeUp(startY = centerY, endY = centerY - 90f) }
+            }
+        } finally {
+            compose.activityRule.scenario.onActivity { recorder.detach(it.window) }
+        }
+    }
+
+    private fun tap(label: String) = compose.onNodeWithText(label, substring = false).performClick()
+
+    private fun await(label: String) = compose.waitUntil(30_000) {
+        compose.onAllNodesWithText(label, substring = false).fetchSemanticsNodes().isNotEmpty()
+    }
+
+    private fun findEditor(view: View): EditText? {
+        if (view is EditText) return view
+        if (view is ViewGroup) repeat(view.childCount) { findEditor(view.getChildAt(it))?.let { editor -> return editor } }
+        return null
+    }
+
+    private class Frames {
+        private val thread = HandlerThread("Qalam frame metrics").apply { start() }
+        private val phase = AtomicReference<ConcurrentLinkedQueue<Long>?>(null)
+        private val listener = Window.OnFrameMetricsAvailableListener { _, metric, _ ->
+            if (metric.getMetric(FrameMetrics.FIRST_DRAW_FRAME) == 0L) {
+                phase.get()?.add(metric.getMetric(FrameMetrics.TOTAL_DURATION))
+            }
+        }
+
+        fun attach(window: Window) = window.addOnFrameMetricsAvailableListener(listener, Handler(thread.looper))
+        fun detach(window: Window) {
+            window.removeOnFrameMetricsAvailableListener(listener)
+            thread.quitSafely()
+        }
+        fun phase(name: String, action: () -> Unit) {
+            val samples = ConcurrentLinkedQueue<Long>()
+            phase.set(samples)
+            try { action() } finally {
+                phase.set(null)
+                summarize(name, samples.toList())
+            }
+        }
+    }
+
+    companion object {
+        private fun summarize(name: String, values: List<Long>) {
+            val sorted = values.sorted()
+            fun percentile(p: Double) = sorted.getOrNull(ceil(sorted.size * p).toInt() - 1)?.div(1_000_000.0)
+            android.util.Log.i("QalamProfile", "$name count=${values.size} p50_ms=${percentile(.5)} p95_ms=${percentile(.95)} " +
+                "p99_ms=${percentile(.99)} over_16_67ms=${values.count { it > 16_666_667 }}")
+        }
+    }
+}
