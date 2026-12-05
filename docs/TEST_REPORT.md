@@ -1,5 +1,16 @@
 # Verification report
 
+## Visual, motion and editor overhaul
+
+Qalam 0.5.2-dev builds with the original Android package and launcher emblem. The hosted debug APK passed signature inspection, offline manifest inspection and 16 KB ZIP alignment. [Installable APK ZIP](https://github.com/okthisisitright/qalam/actions/runs/47466248683/artifacts/15910175886)
+
+A non-debuggable Android 15 emulator run profiled 125 native input commits in a 133,500-character document with 750 spans. Compared with the 0.4.0-dev baseline, median input commit time fell from 2.28 ms to 0.97 ms. The p95 typing window frame went from 16.84 ms to 100.15 ms, navigation from 26.02 ms to 91.82 ms, and calendar browsing from 16.85 ms to 183.48 ms. The calendar measurement captured nine frames. Median cold launch to the entrance rose from 926 ms to 1,309 ms over five launches per build. Sustained 60 FPS on physical Android devices remains unverified. [Baseline emulator profile](https://github.com/okthisisitright/qalam/actions/runs/47401125337/artifacts/15878812650) · [Current timings and video](https://github.com/okthisisitright/qalam/actions/runs/47466248591/artifacts/15909836544)
+
+The real-time video captures rapid tab retargeting, calendar month paging, date and entry expansion, and photo expansion and return. Frame review confirmed that destination content stays visible in the sampled rapid sequence. Some incoming and outgoing text briefly overlap.
+
+Android 10 smoke checks and the Android 15 device suite passed. The API 35 suite had zero failures, and its separate document-picker export and fresh-install restoration tests both passed. The archived dataset had 2,502 synthetic entries. Fetching its first 120 results and running a text search took 45 ms combined. [Device and transfer reports](https://github.com/okthisisitright/qalam/actions/runs/47466248683/artifacts/15910296338) · [Rendered screenshots](https://github.com/okthisisitright/qalam/actions/runs/47466248683/artifacts/15909422747)
+
+
 ## Merged checkpoint
 
 Commit `6b62ae1` built successfully and passed unit tests, lint, API 35 instrumentation and API 29 smoke tests. The earlier encrypted media tests verified cross-vault backup and restore, image and artwork chunks, preference preservation, damaged backup rollback and cascading removal. [Merged checkpoint](https://github.com/okthisisitright/qalam/actions/runs/47267183144) · [Media backup run](https://github.com/okthisisitright/qalam/actions/runs/47262546144)
